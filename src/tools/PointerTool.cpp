@@ -86,18 +86,6 @@ public:
     QCursor currentCursor = Qt::ArrowCursor;
 };
 
-static void clearCornerRects(PointerToolPrivate *d)
-{
-    d->topLeftCorner     = QRect();
-    d->topRightCorner    = QRect();
-    d->bottomRightCorner = QRect();
-    d->bottomLeftCorner  = QRect();
-    d->topEdge           = QRect();
-    d->rightEdge         = QRect();
-    d->bottomEdge        = QRect();
-    d->leftEdge          = QRect();
-}
-
 static QPolygon makeEllipsePolygon(const QPoint &topLeft, const QPoint &bottomRight, int steps = 64)
 {
     QRect bounds = QRect(topLeft, bottomRight).normalized();
@@ -167,6 +155,18 @@ static void computeCornerRects(const QPoint &topLeft, const QPoint &bottomRight,
     bottom = QRect(innerLeft, bottomRight.y() - edgeThickness / 2, qMax(0, innerRight - innerLeft), edgeThickness);
     left   = QRect(topLeft.x() - edgeThickness / 2,     innerTop, edgeThickness, qMax(0, innerBottom - innerTop));
     right  = QRect(bottomRight.x() - edgeThickness / 2, innerTop, edgeThickness, qMax(0, innerBottom - innerTop));
+}
+
+static void clearHotspotRects(PointerToolPrivate *d)
+{
+    d->topLeftCorner     = QRect();
+    d->topRightCorner    = QRect();
+    d->bottomRightCorner = QRect();
+    d->bottomLeftCorner  = QRect();
+    d->topEdge           = QRect();
+    d->rightEdge         = QRect();
+    d->bottomEdge        = QRect();
+    d->leftEdge          = QRect();
 }
 
 // Maps every point of poly from the fromRect coordinate space into the
@@ -377,7 +377,7 @@ void PointerTool::onCrop()
     }
     d->secondPos = d->firstPos;
     d->lassoPolygon.clear();
-    clearCornerRects(d);
+    clearHotspotRects(d);
     emit selectionChanged(QPolygon());
     emit crop(rect, maskPoly);
 }
@@ -399,7 +399,7 @@ void PointerTool::onStrokeRect()
     const int strokeWidth = d->strokeWidth;
     d->secondPos = d->firstPos;
     d->lassoPolygon.clear();
-    clearCornerRects(d);
+    clearHotspotRects(d);
     emit selectionChanged(QPolygon());
     emit strokeRect(rect, strokeColor, strokeWidth, maskPoly);
 }
@@ -420,7 +420,7 @@ void PointerTool::onFillRect()
     const QColor fillColor = d->fillColor;
     d->secondPos = d->firstPos;
     d->lassoPolygon.clear();
-    clearCornerRects(d);
+    clearHotspotRects(d);
     emit selectionChanged(QPolygon());
     emit fillRect(rect, fillColor, maskPoly);
 }
@@ -437,7 +437,7 @@ void PointerTool::restoreSelection(const QPolygon &poly)
     if (poly.isEmpty()) {
         d->firstPos  = QPoint();
         d->secondPos = QPoint();
-        clearCornerRects(d);
+        clearHotspotRects(d);
     } else {
         // Bounding box drives the corner-drag hotspots for every shape —
         // rect, ellipse and lasso selections can all be resized this way.
@@ -518,7 +518,7 @@ void PointerTool::setOverlayImage(const QImage& image)
     // active, and drop its hotzones/state so a click on the overlay
     // cannot be hijacked into a selection resize/move (onMousePress
     // also skips the hotzones entirely in HAND mode).
-    clearCornerRects(d);
+    clearHotspotRects(d);
     d->firstPos  = QPoint();
     d->secondPos = QPoint();
     d->lassoPolygon.clear();
@@ -553,7 +553,7 @@ void PointerTool::onDeactivated()
         d->selectionMode = SELECT;
         d->firstPos  = QPoint();
         d->secondPos = QPoint();
-        clearCornerRects(d);
+        clearHotspotRects(d);
         emit painted(m_paintDevice);
     }
 }
@@ -565,26 +565,37 @@ void PointerTool::onMousePress(const QPoint &pos, Qt::MouseButton button)
         {
             // While a paste overlay is active (HAND), selection hotzones
             // must not hijack the click; the overlay hit-test below is
-            // the only handler. (setOverlayImage() clears the corner
+            // the only handler. (setOverlayImage() clears the hotspot
             // rects too, but a selection restored afterwards must not
             // re-arm them.)
             const bool overlayActive = (d->selectionMode == HAND);
+            // A degenerate firstPos == secondPos (initial state, after a
+            // click cleared the selection, after crop/fill/stroke, after
+            // an overlay commit) means "no selection" everywhere else in
+            // this tool. It must not acquire corner/edge hotspots here:
+            // rebuilding them around that point made e.g. the first click
+            // near the image's top-left corner start a RESIZE of a
+            // non-existent selection instead of a new selection. A lasso
+            // polygon of 3+ points still counts as a selection.
+            const bool hasSelection = (d->firstPos != d->secondPos)
+                                      || d->lassoPolygon.size() >= 3;
             QRect selectionRect;
             if (!overlayActive)
             {
                 // Rebuild corner hit-test rects from the current selection
                 // bounds before firstPos/secondPos are overwritten. This
                 // keeps them in sync regardless of how the selection was
-                // last set. No selection (firstPos == secondPos) clears
-                // any stale hotzones instead of rebuilding a 1px one.
+                // last set. No selection clears any stale hotzones instead
+                // of rebuilding a 1px one. Hotspot size follows the zoom
+                // scale (selectionCornerSize), not fixed buckets.
                 selectionRect = QRect(d->firstPos, d->secondPos).normalized();
-                if (d->firstPos != d->secondPos) {
+                if (hasSelection) {
                     computeCornerRects(selectionRect.topLeft(), selectionRect.bottomRight(),
                                         selectionCornerSize(m_scale),
                                         d->topLeftCorner, d->topRightCorner, d->bottomRightCorner, d->bottomLeftCorner,
                                         d->topEdge, d->rightEdge, d->bottomEdge, d->leftEdge);
                 } else {
-                    clearCornerRects(d);
+                    clearHotspotRects(d);
                 }
                 d->firstPos = pos;
                 d->secondPos = pos;
@@ -670,7 +681,7 @@ void PointerTool::onMousePress(const QPoint &pos, Qt::MouseButton button)
                 }
             }
 
-            if(d->selectionMode == SELECT && !selectionRect.isEmpty() && selectionRect.contains(pos))
+            if(d->selectionMode == SELECT && hasSelection && !selectionRect.isEmpty() && selectionRect.contains(pos))
             {
                 // For lasso, require the click to actually be inside the polygon
                 const bool insideSelection = (d->selectionShape == PointerTool::LASSO && !d->lassoPolygon.isEmpty())
@@ -717,7 +728,7 @@ void PointerTool::onMousePress(const QPoint &pos, Qt::MouseButton button)
                     // Clear selection so no stale corner rects remain.
                     d->firstPos  = pos;
                     d->secondPos = pos;
-                    clearCornerRects(d);
+                    clearHotspotRects(d);
                     emit selectionChanged(QPolygon());
                     if (m_paintDevice)
                     {
@@ -927,11 +938,12 @@ void PointerTool::onMouseRelease(const QPoint &pos)
             // the drag since; reset both so no phantom selection remains.
             d->firstPos  = pos;
             d->secondPos = pos;
-            clearCornerRects(d);
+            clearHotspotRects(d);
             return;
         }
         if(d->firstPos == d->secondPos && d->lassoPolygon.size() < 3)
         {
+            clearHotspotRects(d);
             emit selectionChanged(QPolygon());
         }
         else
@@ -1061,7 +1073,9 @@ void PointerTool::onHover(const QPoint &pos)
         return;
     }
     const QRect selRect = QRect(d->firstPos, d->secondPos).normalized();
-    if (!d->topLeftCorner.isNull())
+    const bool hasSelection = (d->firstPos != d->secondPos)
+                              || d->lassoPolygon.size() >= 3;
+    if (hasSelection && !d->topLeftCorner.isNull())
     {
         if (d->topLeftCorner.contains(pos))
             { updateCursor(Qt::SizeFDiagCursor); return; }
@@ -1076,7 +1090,7 @@ void PointerTool::onHover(const QPoint &pos)
         if (d->leftEdge.contains(pos) || d->rightEdge.contains(pos))
             { updateCursor(Qt::SizeHorCursor); return; }
     }
-    if (!selRect.isEmpty() && selRect.contains(pos)) {
+    if (hasSelection && !selRect.isEmpty() && selRect.contains(pos)) {
         if (d->selectionShape == PointerTool::LASSO && !d->lassoPolygon.isEmpty()) {
             if (d->lassoPolygon.containsPoint(pos, Qt::OddEvenFill))
                 updateCursor(Qt::SizeAllCursor);

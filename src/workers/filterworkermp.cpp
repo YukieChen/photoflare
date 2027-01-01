@@ -25,8 +25,10 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QThread>
+#include <QPainter>
+#include <QVector>
 
-FilterWorkerMP::FilterWorkerMP(QObject *parent) : QObject(parent), m_parent(nullptr), currentDouble(0)
+FilterWorkerMP::FilterWorkerMP(QObject *parent) : QObject(parent), m_mainWindow(nullptr), currentDouble(0)
 {
 }
 
@@ -60,37 +62,77 @@ void FilterWorkerMP::process()
                 workerThread, &QObject::deleteLater);
     }
 
-    QImage newImage = currentImage;
-    bool errorReported = false;
-
-    int maxThreads = omp_get_max_threads();
-    int w = currentImage.width();
-    int h = currentImage.height();
-
-    if (currentImage.isNull() || w <= 0 || h <= 0) {
+    if (currentImage.isNull()) {
         emit filterProcessFinished(currentImage);
         return;
     }
-    // No more slices than rows, and detach so parallel setPixel writes
-    // below do not race on implicit-sharing detach.
-    maxThreads = qBound(1, maxThreads, h);
-    newImage.detach();
 
-    #pragma omp parallel shared(currentImage, newImage, errorReported) firstprivate(maxThreads, w, h)
+    // Horizontal slicing is only valid for pointwise filters, where each
+    // output pixel depends solely on the corresponding input pixel.
+    // Slicing anything else changes the result, not just its speed:
+    //   - neighbourhood filters (oil, dustreduction/reduceNoise, blur,
+    //     sharpen, emboss, charcoal, ...) seam at every slice boundary,
+    //     and dustreduction's frame detection reads the whole image;
+    //   - global filters (autoLevels, autoContrast, normalize,
+    //     equalizeColours, colourthreshold) compute per-slice statistics;
+    //   - geometry/centre filters (flipVert, rotate, trim, frames,
+    //     cropToCenter, vignette, pixelate, swirl, wave, implode,
+    //     explode, dropShadow, ...) are defined by the full image and
+    //     several change its size, which the old join loop then read
+    //     out of bounds via QImage::pixel().
+    // MainWindow currently routes oil and dustreduction here on
+    // non-Windows, so those were visibly sliced. Rather than trusting
+    // every present and future caller to route correctly, whitelist the
+    // pointwise filters here and run everything else as a single slice
+    // (whole image, still on this worker thread -- the same work the
+    // Windows path does in FilterWorker). The noise filters are
+    // pointwise; slicing only changes the random sequence, not the
+    // distribution. Gamma/saturation/contrast are per-pixel mappings in
+    // ImageMagick (gamma/modulate/contrast), as are brightness/negative.
+    static const char *const sliceSafeFilters[] = {
+        "gammacorrectminus", "gammacorrectplus",
+        "saturationminus", "saturationplus",
+        "contrastminus", "contrastplus",
+        "brightminus", "brightplus",
+        "negative",
+        "gaussianNoise", "impulseNoise", "laplacianNoise", "poissonNoise",
+    };
+    bool sliceSafe = false;
+    for (const char *name : sliceSafeFilters)
+        if (currentFilter == QLatin1String(name))
+            sliceSafe = true;
+
+    const int w = currentImage.width();
+    const int h = currentImage.height();
+    const int sliceCount = sliceSafe ? qBound(1, omp_get_max_threads(), h) : 1;
+    bool errorReported = false;
+
+    // Initialise the FilterManager singleton before the parallel region
+    // so slice threads never race its first construction.
+    (void)FilterManager::instance();
+
+    // Each slice writes only its own slot; assembly happens after the
+    // parallel region. The old code called QImage::setPixel() on one
+    // shared image from every thread, which is not a documented
+    // thread-safe use of QImage even for disjoint rows (implicit-sharing
+    // detach alone races), and its slice arithmetic
+    // (bottom = ... - 1, height = bottom - top) left the last row of
+    // every slice -- and of the image -- unfiltered.
+    QVector<QImage> slices(sliceCount);
+    QVector<int> sliceTops(sliceCount);
+
+    #pragma omp parallel shared(currentImage, slices, sliceTops, errorReported) firstprivate(sliceCount, w, h)
 {
     #pragma omp for schedule(dynamic) nowait
-    for(int thread=0;thread<maxThreads;thread++) {
-        const int sliceHeight = (h + maxThreads - 1) / maxThreads;
-        int top = sliceHeight * thread;
-        if (top >= h)
-            continue; // empty slice
-        int bottom = std::min(h, top + sliceHeight) - 1;
+    for(int thread=0;thread<sliceCount;thread++) {
+        // Partition [0, h) into sliceCount contiguous, non-empty ranges
+        // that together cover every row exactly once.
+        const int top = h * thread / sliceCount;
+        const int bottom = h * (thread + 1) / sliceCount;
+        sliceTops[thread] = top;
 
-//        qDebug() << "iteration: " << thread;
-        QImage currentImageSlice = currentImage.copy(0,top,w,bottom-top+1);
-//        qDebug() << "args: " << 0 << ", " << top << ", " << w << ", " << bottom;
+        QImage currentImageSlice = currentImage.copy(0,top,w,bottom-top);
         QImage newImageSlice(currentImageSlice);
-//        qDebug() << "current image dims: " +currentImageSlice.height() << ", " << currentImageSlice.width();
 
         // Exceptions must be caught here, not left to escape the omp parallel
         // region (that terminates the whole process instead of being catchable).
@@ -332,18 +374,29 @@ void FilterWorkerMP::process()
             }
         }
 
-        // Setup new image by joining the slices together. The +1 keeps
-        // the last row of each slice (dropping it left unfiltered
-        // stripes); bounds checks cover filters that change slice size.
-        for(int y=0; y<bottom-top+1 && y<newImageSlice.height();y++)
-        {
-            int outputY = y+top;
-            for(int x=0;x<w && x<newImageSlice.width();x++)
-            {
-                newImage.setPixel(x,outputY,newImageSlice.pixel(x,y));
-            }
-        }
+        slices[thread] = newImageSlice;
     }
 }
+
+    QImage newImage;
+    if (sliceCount == 1) {
+        // Whole-image result as-is, including any size change (rotate,
+        // trim, frames, dropShadow padding, ...).
+        newImage = slices[0];
+    } else {
+        // Pointwise filters preserve size; assemble the slices verbatim
+        // (Source composition, no alpha blending) in the slices' own
+        // format where QPainter supports it.
+        QImage::Format format = slices[0].format();
+        if (format == QImage::Format_Indexed8 || format == QImage::Format_Mono
+                || format == QImage::Format_MonoLSB || format == QImage::Format_Invalid)
+            format = QImage::Format_ARGB32_Premultiplied;
+        newImage = QImage(w, h, format);
+        QPainter painter(&newImage);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        for (int i = 0; i < sliceCount; ++i)
+            painter.drawImage(0, sliceTops[i], slices[i]);
+        painter.end();
+    }
     emit filterProcessFinished(newImage);
 }
