@@ -31,6 +31,18 @@ public:
     ~FilterManager();
     static FilterManager* instance();
 
+    // One channel's Levels settings. Input black/white and output
+    // black/white are 0-255 levels, gamma is the midtone exponent
+    // (1.0 = unchanged, > 1 brightens midtones, < 1 darkens them).
+    struct LevelsParams
+    {
+        int inputBlack = 0;
+        int inputWhite = 255;
+        double gamma = 1.0;
+        int outputBlack = 0;
+        int outputWhite = 255;
+    };
+
     int changeBrightness(int value,int brightness);
     QImage applyEffectToImage(QImage src, QGraphicsEffect *effect, int extent = 0);
     QImage blackwhite(const QImage &image);
@@ -65,6 +77,12 @@ public:
     // luts[1..3] are the red, green and blue channel curves.
     QImage applyCurves(const QImage &image,
                        const std::array<std::array<quint8, 256>, 4> &luts);
+
+    // Levels adjustment. params[0] is the RGB master (applied to every
+    // channel first), params[1..3] are red, green and blue (applied
+    // after the master). Alpha is preserved; colours are unpremultiplied
+    // before the lookup tables are applied and repremultiplied after.
+    QImage applyLevels(const QImage &image, const LevelsParams params[4]);
     QImage emboss(const QImage &image);
     QImage trim(const QImage &image);
     QImage gaussianNoise(const QImage &image);
