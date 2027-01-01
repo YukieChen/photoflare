@@ -24,7 +24,7 @@
 #include <QDebug>
 #include <QThread>
 
-FilterWorker::FilterWorker(QObject *parent) : QObject(parent), m_parent(nullptr), currentDouble(0)
+FilterWorker::FilterWorker(QObject *parent) : QObject(parent), m_mainWindow(nullptr), currentDouble(0)
 {
 }
 
