@@ -92,6 +92,7 @@
 #include "dialogs/outerframedialog.h"
 #include "dialogs/dropshadowdialog.h"
 #include "dialogs/huedialog.h"
+#include "dialogs/curvesdialog.h"
 #include "dialogs/compressiondialog.h"
 #include "dialogs/transparentdialog.h"
 #include "dialogs/batchdialog.h"
@@ -1892,6 +1893,20 @@ void MainWindow::on_actionHue_variation_triggered()
             {
                 applyFilteredImage(widget, widget->image(), FilterManager::instance()->hue(widget->image(), dlg.degrees()));
             }
+        }
+    }
+}
+
+void MainWindow::on_actionCurves_triggered()
+{
+    PaintWidget *widget = getCurrentPaintWidget();
+    if (widget)
+    {
+        CurvesDialog dlg(this, widget->image());
+        if (dlg.exec())
+        {
+            applyFilteredImage(widget, widget->image(),
+                               FilterManager::instance()->applyCurves(widget->image(), dlg.luts()));
         }
     }
 }
