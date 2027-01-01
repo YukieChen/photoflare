@@ -73,6 +73,29 @@ public:
     QImage setSaturation(const QImage &image, int saturation);
     QImage setContrast(const QImage &image, int contrast);
     QImage setGamma(const QImage &image, double gamma);
+
+    // Per-channel multipliers for white balance. Identity is {1, 1, 1}.
+    struct WhiteBalanceGains {
+        double red = 1.0;
+        double green = 1.0;
+        double blue = 1.0;
+    };
+    // Temperature -100 (cool) .. 100 (warm), tint -100 (green) .. 100
+    // (magenta), mapped to gains in log space (see the .cpp): the three
+    // log gains sum to zero, so overall brightness is roughly kept and
+    // equal positive/negative slider values are exact inverses.
+    static WhiteBalanceGains gainsForTemperatureTint(int temperature, int tint);
+    // Gray-world estimate: alpha-weighted channel means are driven to
+    // their common average; each gain is clamped to 0.5..2.0. Returns
+    // identity gains for an empty / fully transparent image or when a
+    // channel mean is zero.
+    static WhiteBalanceGains autoWhiteBalanceGains(const QImage &image);
+    // Multiply straight (unpremultiplied) channels by the gains,
+    // clamped to 0..255. Alpha is preserved exactly and fully
+    // transparent pixels stay transparent black. Identity gains
+    // return the image unchanged.
+    QImage applyWhiteBalance(const QImage &image, const WhiteBalanceGains &gains);
+    QImage applyWhiteBalance(const QImage &image, int temperature, int tint);
     // Tone curves: luts[0] is the combined RGB curve (applied first),
     // luts[1..3] are the red, green and blue channel curves.
     QImage applyCurves(const QImage &image,
@@ -102,6 +125,15 @@ public:
     QImage deSpeckle(const QImage &image);
     QImage outsideFrame(const QImage &image, int width, QColor color);
     QImage autoLevels(const QImage &image);
+    // Shadows/Highlights adjustment. shadows and highlights are amounts
+    // in 0..100 (0 = no change): higher shadows lifts dark areas,
+    // higher highlights recovers (darkens) bright areas. radius is the
+    // tonal-mask blur radius in pixels (clamped to 0..100). Alpha is
+    // preserved; colours are unpremultiplied before the adjustment and
+    // repremultiplied after. shadows == highlights == 0 is an exact
+    // no-op returning the input image unchanged.
+    QImage applyShadowsHighlights(const QImage &image, int shadows,
+                                  int highlights, int radius);
     QImage autoContrast(const QImage &image);
     QImage floodFill(const QImage &image, const QPoint &pos, const QColor &color);
     QPolygon selectArea(const QImage &image, const QPoint &pos, int tolerance, bool color);

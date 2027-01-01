@@ -94,6 +94,8 @@
 #include "dialogs/huedialog.h"
 #include "dialogs/curvesdialog.h"
 #include "dialogs/levelsdialog.h"
+#include "dialogs/whitebalancedialog.h"
+#include "dialogs/shadowshighlightsdialog.h"
 #include "dialogs/compressiondialog.h"
 #include "dialogs/transparentdialog.h"
 #include "dialogs/batchdialog.h"
@@ -1937,6 +1939,36 @@ void MainWindow::on_actionLevels_triggered()
             dlg.levelsParams(params);
             applyFilteredImage(widget, widget->image(),
                                FilterManager::instance()->applyLevels(widget->image(), params));
+        }
+    }
+}
+
+void MainWindow::on_actionWhite_Balance_triggered()
+{
+    PaintWidget *widget = getCurrentPaintWidget();
+    if (widget)
+    {
+        WhiteBalanceDialog dlg(this, widget->image());
+        if (dlg.exec())
+        {
+            applyFilteredImage(widget, widget->image(),
+                               FilterManager::instance()->applyWhiteBalance(widget->image(), dlg.gains()));
+        }
+    }
+}
+
+void MainWindow::on_actionShadows_Highlights_triggered()
+{
+    PaintWidget *widget = getCurrentPaintWidget();
+    if (widget)
+    {
+        ShadowsHighlightsDialog dlg(this, widget->image());
+        if (dlg.exec() && !dlg.isIdentity())
+        {
+            applyFilteredImage(widget, widget->image(),
+                               FilterManager::instance()->applyShadowsHighlights(
+                                   widget->image(), dlg.shadows(),
+                                   dlg.highlights(), dlg.radius()));
         }
     }
 }

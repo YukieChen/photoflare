@@ -243,6 +243,7 @@ QScrollBar::handle {
     <addaction name="actionBright_Contrast"/>
     <addaction name="actionHue_variation"/>
     <addaction name="actionColour_balance"/>
+    <addaction name="actionWhite_Balance"/>
     <addaction name="actionGamma_correct"/>
     <addaction name="actionCurves"/>
     <addaction name="separator"/>
@@ -252,6 +253,7 @@ QScrollBar::handle {
     <addaction name="actionMore_shadows"/>
     <addaction name="actionMore_highlights"/>
     <addaction name="actionLevels"/>
+    <addaction name="actionShadows_Highlights"/>
     <addaction name="separator"/>
     <addaction name="actionSwap_RGB_channel"/>
     <addaction name="actionReplace_colour"/>
@@ -1532,6 +1534,11 @@ QDockWidget { border-right: 1px solid palette(mid); }</string>
     <string>Colour Balance...</string>
    </property>
   </action>
+  <action name="actionWhite_Balance">
+   <property name="text">
+    <string>White Balance...</string>
+   </property>
+  </action>
   <action name="actionGamma_correct">
    <property name="text">
     <string>Gamma Correct...</string>
@@ -1573,6 +1580,11 @@ QDockWidget { border-right: 1px solid palette(mid); }</string>
   <action name="actionLevels">
    <property name="text">
     <string>Levels...</string>
+   </property>
+  </action>
+  <action name="actionShadows_Highlights">
+   <property name="text">
+    <string>Shadows/Highlights...</string>
    </property>
   </action>
   <action name="actionSwap_RGB_channel">

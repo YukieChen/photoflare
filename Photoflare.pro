@@ -72,6 +72,8 @@ SOURCES += src/main.cpp \
     src/dialogs/huedialog.cpp \
     src/dialogs/curvesdialog.cpp \
     src/dialogs/levelsdialog.cpp \
+    src/dialogs/whitebalancedialog.cpp \
+    src/dialogs/shadowshighlightsdialog.cpp \
     src/dialogs/outerframedialog.cpp \
     src/dialogs/compressiondialog.cpp \
     src/dialogs/plugindialog.cpp \
@@ -134,6 +136,8 @@ HEADERS += src/mainwindow.h \
     src/dialogs/huedialog.h \
     src/dialogs/curvesdialog.h \
     src/dialogs/levelsdialog.h \
+    src/dialogs/whitebalancedialog.h \
+    src/dialogs/shadowshighlightsdialog.h \
     src/dialogs/outerframedialog.h \
     src/dialogs/compressiondialog.h \
     src/dialogs/plugindialog.h \

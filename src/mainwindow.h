@@ -215,6 +215,8 @@ private slots:
     void on_actionHue_variation_triggered();
     void on_actionCurves_triggered();
     void on_actionLevels_triggered();
+    void on_actionWhite_Balance_triggered();
+    void on_actionShadows_Highlights_triggered();
     void onHuePreviewChanged(QImage image, bool colorize, QColor color, int degrees);
     void onPreviewTransparent(QColor color, int tolerance);
     void onTransparentFinished();
