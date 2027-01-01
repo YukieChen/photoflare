@@ -124,40 +124,11 @@ jobs:
             --set-product-version "${{ steps.version.outputs.version }}"
 
       # ------------------------------------------------------------------
-      # 6. Upload unsigned artifact
+      # 6. Upload full unsigned portable package (personal lab-build:
+      #    no SignPath signing, whole output folder as one artifact)
       # ------------------------------------------------------------------
-      - name: Upload unsigned artifact
-        id: upload-unsigned-artifact
+      - name: Upload unsigned portable package
         uses: actions/upload-artifact@v4
         with:
-          name: photoflare-unsigned
-          path: src\build\output\photoflare.exe
-
-      # ------------------------------------------------------------------
-      # 7. Submit to SignPath and wait for the signed result
-      # ------------------------------------------------------------------
-      - name: Submit signing request
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
-          organization-id: 'a0d93669-036e-4935-85d0-ad3813a95399'
-          project-slug: 'photoflare'
-          signing-policy-slug: 'test-signing'
-          artifact-configuration-slug: 'github'
-          github-artifact-id: '${{ steps.upload-unsigned-artifact.outputs.artifact-id }}'
-          wait-for-completion: true
-          output-artifact-directory: 'signed'
-
-      # ------------------------------------------------------------------
-      # 8. Rebuild the final portable folder with the signed exe
-      # ------------------------------------------------------------------
-      - name: Swap in signed exe
-        shell: pwsh
-        run: |
-          Copy-Item signed\photoflare.exe src\build\output\photoflare.exe -Force
-
-      - name: Upload signed portable package
-        uses: actions/upload-artifact@v4
-        with:
-          name: photoflare-portable-signed
+          name: photoflare-portable-unsigned
           path: src\build\output\
