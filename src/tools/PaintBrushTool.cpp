@@ -46,6 +46,10 @@ public:
     // configured opacity, preventing endpoint caps from accumulating colour.
     QImage strokeLayer;
     QImage baseSnapshot;
+    // Bounding box of everything drawn into strokeLayer this stroke.
+    // Recompositing only this rect (instead of the whole canvas) is the
+    // difference between brush-sized and photo-sized work per move event.
+    QRect strokeBounds;
 };
 
 PaintBrushTool::PaintBrushTool(QObject *parent)
@@ -184,6 +188,7 @@ void PaintBrushTool::onMousePress(const QPoint &pos, Qt::MouseButton button)
             d->baseSnapshot = canvas->copy();
             d->strokeLayer = QImage(canvas->size(), QImage::Format_ARGB32_Premultiplied);
             d->strokeLayer.fill(Qt::transparent);
+            d->strokeBounds = QRect();
         }
     } else {
         if (d->pressure < 100) {
@@ -202,12 +207,17 @@ void PaintBrushTool::onMousePress(const QPoint &pos, Qt::MouseButton button)
             strokePainter.drawPoint(pos.x(), pos.y());
             strokePainter.end();
 
+            const int half = pen.width() / 2 + 1;
+            d->strokeBounds = QRect(pos, pos).adjusted(-half, -half, half, half)
+                                  .intersected(canvas->rect());
             QPainter canvasPainter(canvas);
             canvasPainter.setCompositionMode(QPainter::CompositionMode_Source);
-            canvasPainter.drawImage(0, 0, d->baseSnapshot);
+            canvasPainter.drawImage(d->strokeBounds.topLeft(),
+                                    d->baseSnapshot, d->strokeBounds);
             canvasPainter.setCompositionMode(QPainter::CompositionMode_SourceOver);
             canvasPainter.setOpacity(realVal);
-            canvasPainter.drawImage(0, 0, d->strokeLayer);
+            canvasPainter.drawImage(d->strokeBounds.topLeft(),
+                                    d->strokeLayer, d->strokeBounds);
             canvasPainter.end();
         } else {
             QPainter painter(m_paintDevice);
@@ -217,9 +227,15 @@ void PaintBrushTool::onMousePress(const QPoint &pos, Qt::MouseButton button)
         }
     }
 
+    const QPoint prevPos = d->hasLastPos ? d->lastPos : pos;
     d->lastPos = pos;
     d->hasLastPos = true;
-    emit painted(m_paintDevice);
+    const int half = pen.width() / 2 + 1;
+    // Shift+click paints the whole segment prevPos->pos; a plain press
+    // paints just the point. Cover both.
+    emit painted(m_paintDevice,
+                 QRect(prevPos, pos).normalized()
+                     .adjusted(-half, -half, half, half));
 }
 
 void PaintBrushTool::onMouseRelease(const QPoint &pos)
@@ -232,6 +248,7 @@ void PaintBrushTool::onMouseRelease(const QPoint &pos)
     // between strokes.
     d->strokeLayer = QImage();
     d->baseSnapshot = QImage();
+    d->strokeBounds = QRect();
 }
 
 void PaintBrushTool::onDeactivated()
@@ -292,15 +309,27 @@ void PaintBrushTool::onMouseMove(const QPoint &pos)
             }
             strokePainter.end();
 
-            // Composite: restore canvas to pre-stroke state, then paint the full
-            // accumulated stroke at the configured opacity in one pass.
+            // Composite: restore canvas to pre-stroke state, then paint the
+            // accumulated stroke at the configured opacity in one pass --
+            // but only inside the stroke's bounding box. Outside it neither
+            // buffer differs from the canvas, so full-frame restore +
+            // composite per move event was wasted work on large photos.
             QImage *canvas = static_cast<QImage*>(m_paintDevice);
+            const int half = w / 2 + 1;
+            const QRect segment = QRect(d->lastPos, pos).normalized()
+                                      .adjusted(-half, -half, half, half);
+            d->strokeBounds = d->strokeBounds.isNull()
+                    ? segment
+                    : d->strokeBounds.united(segment);
+            d->strokeBounds = d->strokeBounds.intersected(canvas->rect());
             QPainter canvasPainter(canvas);
             canvasPainter.setCompositionMode(QPainter::CompositionMode_Source);
-            canvasPainter.drawImage(0, 0, d->baseSnapshot);
+            canvasPainter.drawImage(d->strokeBounds.topLeft(),
+                                    d->baseSnapshot, d->strokeBounds);
             canvasPainter.setCompositionMode(QPainter::CompositionMode_SourceOver);
             canvasPainter.setOpacity(realVal);
-            canvasPainter.drawImage(0, 0, d->strokeLayer);
+            canvasPainter.drawImage(d->strokeBounds.topLeft(),
+                                    d->strokeLayer, d->strokeBounds);
             canvasPainter.end();
         } else {
             // Full-opacity path: paint directly onto the canvas (existing behaviour).
@@ -349,10 +378,11 @@ void PaintBrushTool::onMouseMove(const QPoint &pos)
 
         QPoint prevPos = d->lastPos;
         d->lastPos = pos;
-        // Soft-brush path composites the whole stroke layer, so the dirty region
-        // is the entire image. Full-opacity path only touches the stroke segment.
+        // Soft-brush path recomposites the stroke bounds; full-opacity
+        // path only touches the stroke segment. Either way the dirty
+        // region is brush-sized, never the whole image.
         if (d->pressure < 100 && !d->strokeLayer.isNull()) {
-            emit painted(m_paintDevice);
+            emit painted(m_paintDevice, d->strokeBounds);
         } else {
             int w = pen.width();
             int half = w / 2 + 1;

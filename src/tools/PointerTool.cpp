@@ -86,9 +86,13 @@ public:
     QCursor currentCursor = Qt::ArrowCursor;
 };
 
-static QPolygon makeEllipsePolygon(const QPoint &topLeft, const QPoint &bottomRight, int steps = 64)
+static QPolygon makeEllipsePolygon(const QPoint &topLeft, const QPoint &bottomRight)
 {
     QRect bounds = QRect(topLeft, bottomRight).normalized();
+    // Adaptive resolution: a fixed 64 steps makes large ellipses visibly
+    // polygonal (and their stroked borders jagged), while small ones do
+    // not need many points. ~1 step per 4px of perimeter, clamped.
+    const int steps = qBound(64, (bounds.width() + bounds.height()) / 4, 720);
     QPolygon poly;
     poly.reserve(steps);
     // Exact centre/radius: bounds.center() truncates to int and

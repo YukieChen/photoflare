@@ -845,6 +845,7 @@ void MainWindow::applyFilteredImage(PaintWidget *widget, const QImage &original,
         QPainter p(&result);
         if (!p.isActive())
             return;
+        p.setRenderHint(QPainter::Antialiasing, true);
         p.setCompositionMode(QPainter::CompositionMode_Source);
         p.setClipPath(PaintWidget::selectionClipPath(sel));
         p.drawImage(0, 0, filtered);
@@ -3154,6 +3155,7 @@ void MainWindow::onFillRect(const QRect& rect, const QColor& fillColor, const QP
             qWarning("Failed to begin QPainter");
             return;
         }
+        painter.setRenderHint(QPainter::Antialiasing, true);
         if (!mask.isEmpty() && !PaintWidget::isRectSelection(mask))
             painter.setClipPath(PaintWidget::selectionClipPath(mask));
         painter.fillRect(fillRect, fillColor);
@@ -3197,7 +3199,30 @@ void MainWindow::onStrokeRect(const QRect& rect, const QColor& fillColor, const 
         QPainterPath path;
         if (!mask.isEmpty() && !PaintWidget::isRectSelection(mask)) {
             // Stroke the boundary itself; no clip expansion here.
-            path.addPolygon(mask);
+            // Ellipse/lasso/wand polygons are integer pixel points, so
+            // stroking them raw stair-steps. Two Chaikin corner-cutting
+            // passes turn the staircase into a smooth curve through the
+            // same region (each pass stays inside the original polygon's
+            // convex corners, shifting the line by well under a pixel
+            // on dense point sets).
+            QPolygonF pts;
+            pts.reserve(mask.size());
+            for (const QPoint &pt : mask)
+                pts << QPointF(pt);
+            if (pts.size() > 1 && pts.first() == pts.last())
+                pts.removeLast();
+            for (int pass = 0; pass < 2 && pts.size() >= 4; ++pass) {
+                QPolygonF smoothed;
+                smoothed.reserve(pts.size() * 2);
+                for (int i = 0; i < pts.size(); ++i) {
+                    const QPointF a = pts.at(i);
+                    const QPointF b = pts.at((i + 1) % pts.size());
+                    smoothed << a * 0.75 + b * 0.25
+                             << a * 0.25 + b * 0.75;
+                }
+                pts = smoothed;
+            }
+            path.addPolygon(pts);
             path.closeSubpath();
         } else {
             // Stroke the pixel-edge rect so the right/bottom border is not
@@ -3205,7 +3230,11 @@ void MainWindow::onStrokeRect(const QRect& rect, const QColor& fillColor, const 
             const QRect bounds = rect.normalized();
             path.addRect(QRectF(bounds));
         }
-        QPen strokePen(fillColor, strokeWidth);
+        // Antialiased with round joins/caps: the old default (no AA,
+        // miter joins) is what made stroked selection borders jagged.
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        QPen strokePen(fillColor, strokeWidth, Qt::SolidLine,
+                       Qt::RoundCap, Qt::RoundJoin);
         painter.strokePath(path, strokePen);
         painter.end();
         widget->setImage(tmpImage);

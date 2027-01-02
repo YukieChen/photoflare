@@ -198,41 +198,45 @@ public:
 
         const bool opaque = m_document->isSingleOpaqueLayer() && m_transformLayer < 0;
 
-        if (opaque && !m_hasOverlay && (!m_selectionVisible || !m_selection || m_selection->isEmpty())) {
-            // Fastest path: single opaque layer, no overlay, no selection.
-            painter->drawImage(exposed, m_document->layers.first().image, exposed);
-            return;
-        }
-
-        // Composite into a small temporary surface covering only the exposed rect.
-        QImage tile(exposed.size(), QImage::Format_ARGB32_Premultiplied);
-        QPainter p(&tile);
-
         if (opaque) {
-            // Base layer: image (no checkers needed).
-            p.drawImage(QPoint(0, 0), m_document->layers.first().image, exposed);
+            // Single opaque layer is exactly the composite: draw it (and
+            // any overlay) straight to the screen. The old code copied
+            // the exposed rect into a temporary tile first, doubling the
+            // pixel traffic on every repaint -- the common case.
+            painter->drawImage(exposed, m_document->layers.first().image, exposed);
+            if (m_hasOverlay && !m_overlay.isNull()) {
+                painter->save();
+                painter->setCompositionMode(m_overlayMode);
+                painter->drawImage(exposed, m_overlay, exposed);
+                painter->restore();
+            }
         } else {
-            // Base layer: checkers then the layer composite.
-            QBrush brush;
-            brush.setTextureImage(QImage(":/pixmaps/assets/pixmaps/checkers.png"));
+            // Composite into a small temporary surface covering only the
+            // exposed rect: checkers, then the layer composite, then overlay.
+            QImage tile(exposed.size(), QImage::Format_ARGB32_Premultiplied);
+            QPainter p(&tile);
+            // Cache the checker texture: reloading it from resources on
+            // every paint event was pure overhead.
+            static const QBrush checkerBrush = []() {
+                QBrush brush;
+                brush.setTextureImage(
+                    QImage(":/pixmaps/assets/pixmaps/checkers.png"));
+                return brush;
+            }();
             p.setCompositionMode(QPainter::CompositionMode_Source);
-            p.fillRect(tile.rect(), brush);
+            p.fillRect(tile.rect(), checkerBrush);
             p.setCompositionMode(QPainter::CompositionMode_SourceOver);
             p.drawImage(QPoint(0, 0), (m_transformLayer >= 0 && m_transformPreview)
                         ? m_document->compositeRegion(exposed, m_transformLayer,
                                                       *m_transformPreview)
                         : m_document->compositeRegion(exposed));
+            if (m_hasOverlay && !m_overlay.isNull()) {
+                p.setCompositionMode(m_overlayMode);
+                p.drawImage(QPoint(0, 0), m_overlay, exposed);
+            }
+            p.end();
+            painter->drawImage(exposed.topLeft(), tile);
         }
-
-        if (m_hasOverlay && !m_overlay.isNull()) {
-            p.setCompositionMode(m_overlayMode);
-            p.drawImage(QPoint(0, 0), m_overlay, exposed);
-        }
-
-        p.end();
-
-        // Draw the composited tile, then paint selection on top (in image coords).
-        painter->drawImage(exposed.topLeft(), tile);
 
         if (m_selectionVisible && m_selection && !m_selection->isEmpty() && drawSelectionFn) {
             drawSelectionFn(*painter);
@@ -302,6 +306,10 @@ public:
 
     void drawSelection(QPainter &painter)
     {
+        // Antialiased outline with round joins: without this the marquee
+        // stair-steps badly on ellipse/lasso/wand selections, especially
+        // zoomed out.
+        painter.setRenderHint(QPainter::Antialiasing, true);
         // Keep screen-visible line width at ~2px regardless of zoom and
         // device pixel ratio: image-space width = desired_screen_px / (scale * dpr).
         float dpr = q->devicePixelRatioF();
@@ -371,13 +379,15 @@ public:
             painter.drawPolygon(bl);
         }
         //Grey and white dashed line for visibility no matter the background colours
-        QPen penbg = QPen(QBrush(), scaledVal, Qt::SolidLine);
+        QPen penbg = QPen(QBrush(), scaledVal, Qt::SolidLine,
+                          Qt::RoundCap, Qt::RoundJoin);
         penbg.setColor(Qt::white);
         painter.setPen(penbg);
         painter.setBrush(QBrush());
         painter.drawPolygon(selection, Qt::WindingFill);
 
-        QPen pen = QPen(QBrush(), scaledVal, Qt::DashLine);
+        QPen pen = QPen(QBrush(), scaledVal, Qt::DashLine,
+                        Qt::RoundCap, Qt::RoundJoin);
         pen.setColor(Qt::gray);
         painter.setPen(pen);
         painter.setBrush(QBrush());
@@ -440,13 +450,37 @@ public:
     {
         if (pendingSelectionMask) {
             pendingSelectionMask = false;
-            if (!selection.isEmpty() && !preStrokeSnapshot.isNull()) {
-                QImage result = preStrokeSnapshot;
-                QPainter p(&result);
+            if (!selection.isEmpty() && !preStrokeSnapshot.isNull()
+                    && preStrokeSnapshot.size()
+                           == document.activeImage().size()) {
+                // Restore pre-stroke pixels only where the tool actually
+                // painted AND outside the selection. The old code copied
+                // and redrew the whole image on every flush, so painting
+                // with a selection on a large photo was full-frame work
+                // per mouse move. A null dirty rect means "unknown", in
+                // which case fall back to the full canvas.
+                const QRect canvas(QPoint(0, 0), document.activeImage().size());
+                const QRect dirty = pendingMaskFull
+                        ? canvas
+                        : pendingMaskRect.intersected(canvas);
+                pendingMaskRect = QRect();
+                pendingMaskFull = true;
+                if (dirty.isEmpty())
+                    return;
+                QPainterPath outside;
+                outside.addRect(QRectF(dirty));
+                outside = outside.subtracted(
+                            PaintWidget::selectionClipPath(selection));
+                if (outside.isEmpty())
+                    return;
+                QPainter p(&document.activeImage());
+                p.setRenderHint(QPainter::Antialiasing, true);
                 p.setCompositionMode(QPainter::CompositionMode_Source);
-                p.setClipPath(PaintWidget::selectionClipPath(selection));
-                p.drawImage(0, 0, document.activeImage());
-                document.activeImage() = result;
+                p.setClipPath(outside);
+                p.drawImage(dirty.topLeft(), preStrokeSnapshot, dirty);
+            } else {
+                pendingMaskRect = QRect();
+                pendingMaskFull = true;
             }
         }
     }
@@ -471,6 +505,8 @@ public:
         pendingCanvasUpdate = false;
         pendingOverlayUpdate = false;
         pendingSelectionMask = false;
+        pendingMaskRect = QRect();
+        pendingMaskFull = true;
         pendingDirtyRect = QRect();
     }
 
@@ -1065,6 +1101,9 @@ public:
     bool pendingCanvasUpdate = false;
     bool pendingOverlayUpdate = false;
     bool pendingSelectionMask = false;
+    // Union of dirty rects painted since the mask last ran.
+    QRect pendingMaskRect;
+    bool pendingMaskFull = true; // a paint reported no dirty rect
     QImage pendingOverlayImage;
     QPainter::CompositionMode pendingOverlayMode = QPainter::CompositionMode_SourceOver;
     QRect pendingDirtyRect;
@@ -1266,8 +1305,19 @@ void PaintWidget::setPaintTool(Tool *tool)
                 // so that no tool QPainter is still open on d->document.activeImage() when we
                 // do the assignment — modifying an image under an active
                 // QPainter is undefined behaviour and causes crashes.
-                if (!d->selection.isEmpty() && !d->preStrokeSnapshot.isNull())
+                if (!d->selection.isEmpty() && !d->preStrokeSnapshot.isNull()) {
+                    if (!d->pendingSelectionMask) {
+                        d->pendingMaskRect = QRect();
+                        d->pendingMaskFull = false;
+                    }
                     d->pendingSelectionMask = true;
+                    if (dirtyRect.isNull())
+                        d->pendingMaskFull = true;
+                    else if (!d->pendingMaskFull)
+                        d->pendingMaskRect = d->pendingMaskRect.isNull()
+                                ? dirtyRect
+                                : d->pendingMaskRect.united(dirtyRect);
+                }
                 d->scheduleCanvasUpdate(dirtyRect);
                 d->imageChanged = true;
             }
