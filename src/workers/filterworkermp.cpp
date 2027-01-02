@@ -19,7 +19,6 @@
 
 #include "filterworkermp.h"
 #include "FilterManager.h"
-#include <cmath>
 #include "omp.h"
 
 #include <QCoreApplication>
@@ -81,9 +80,12 @@ void FilterWorkerMP::process()
     //     several change its size, which the old join loop then read
     //     out of bounds via QImage::pixel().
     // MainWindow currently routes oil and dustreduction here on
-    // non-Windows, so those were visibly sliced. Rather than trusting
-    // every present and future caller to route correctly, whitelist the
-    // pointwise filters here and run everything else as a single slice
+    // non-Windows, so those were visibly sliced. Oil is the one
+    // neighbourhood exception: it is sliced with an overlap margin
+    // (below) and the overlap rows are cropped off each result.
+    // Rather than trusting every present and future caller to route
+    // correctly, whitelist the pointwise filters here and run
+    // everything else as a single slice
     // (whole image, still on this worker thread -- the same work the
     // Windows path does in FilterWorker). The noise filters are
     // pointwise; slicing only changes the random sequence, not the
@@ -104,8 +106,12 @@ void FilterWorkerMP::process()
 
     const int w = currentImage.width();
     const int h = currentImage.height();
-    const int sliceCount = sliceSafe ? qBound(1, omp_get_max_threads(), h) : 1;
+    const int sliceCount = (sliceSafe || currentFilter == QLatin1String("oil"))
+                               ? qBound(1, omp_get_max_threads(), h) : 1;
     bool errorReported = false;
+
+    // Neighbourhood filters need to see rows beyond their own slice.
+    const int overlap = currentFilter == "oil" ? 8 : 0;
 
     // Initialise the FilterManager singleton before the parallel region
     // so slice threads never race its first construction.
@@ -121,17 +127,19 @@ void FilterWorkerMP::process()
     QVector<QImage> slices(sliceCount);
     QVector<int> sliceTops(sliceCount);
 
-    #pragma omp parallel shared(currentImage, slices, sliceTops, errorReported) firstprivate(sliceCount, w, h)
+    #pragma omp parallel shared(currentImage, slices, sliceTops, errorReported) firstprivate(sliceCount, w, h, overlap)
 {
     #pragma omp for schedule(dynamic) nowait
     for(int thread=0;thread<sliceCount;thread++) {
         // Partition [0, h) into sliceCount contiguous, non-empty ranges
         // that together cover every row exactly once.
-        const int top = h * thread / sliceCount;
-        const int bottom = h * (thread + 1) / sliceCount;
+        const int top = int(qint64(h) * thread / sliceCount);
+        const int bottom = int(qint64(h) * (thread + 1) / sliceCount); // exclusive
         sliceTops[thread] = top;
+        const int sourceTop = qMax(0, top - overlap);
+        const int sourceBottom = qMin(h, bottom + overlap);
 
-        QImage currentImageSlice = currentImage.copy(0,top,w,bottom-top);
+        QImage currentImageSlice = currentImage.copy(0,sourceTop,w,sourceBottom-sourceTop);
         QImage newImageSlice(currentImageSlice);
 
         // Exceptions must be caught here, not left to escape the omp parallel
@@ -374,7 +382,11 @@ void FilterWorkerMP::process()
             }
         }
 
-        slices[thread] = newImageSlice;
+        // Crop the overlap rows back off. A single slice keeps its result
+        // as-is, including any size change (rotate, trim, ...).
+        slices[thread] = sliceCount == 1
+                             ? newImageSlice
+                             : newImageSlice.copy(0, top - sourceTop, w, bottom - top);
     }
 }
 

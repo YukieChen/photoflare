@@ -34,6 +34,7 @@
 #include <QHash>
 #include <QVector>
 #include <climits>
+#include <utility>
 
 #include <array>
 #include <cmath>
@@ -1606,36 +1607,85 @@ QImage FilterManager::autoContrast(const QImage &image)
     return d->normalize(image);
 }
 
-QImage FilterManager::floodFill(const QImage &image, const QPoint &pos, const QColor &color)
+// Marks the pixels of a 32-bit image which match the colour at pos, either
+// everywhere in the image or only those connected to pos
+static QVector<char> matchMask(const QImage &img, const QPoint &pos, int tolerance, bool everywhere)
+{
+    const int w = img.width();
+    const int h = img.height();
+    auto pixelAt = [&](int x, int y) {
+        return reinterpret_cast<const QRgb *>(img.constScanLine(y))[x];
+    };
+    const QRgb target = pixelAt(pos.x(), pos.y());
+
+    // Tolerance is a percentage, applied as an RGBA distance from the clicked colour
+    const double maxDist = qBound(0, tolerance, 100) / 100.0 * 255.0;
+    const double maxDist2 = maxDist * maxDist;
+    auto matches = [&](QRgb px) {
+        const int dr = qRed(px) - qRed(target);
+        const int dg = qGreen(px) - qGreen(target);
+        const int db = qBlue(px) - qBlue(target);
+        const int da = qAlpha(px) - qAlpha(target);
+        return dr * dr + dg * dg + db * db + da * da <= maxDist2;
+    };
+
+    QVector<char> mask(w * h, 0);
+    if (everywhere) {
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x)
+                if (matches(pixelAt(x, y)))
+                    mask[y * w + x] = 1;
+        }
+    } else {
+        QVector<int> stack;
+        stack.append(pos.y() * w + pos.x());
+        mask[pos.y() * w + pos.x()] = 1;
+        while (!stack.isEmpty()) {
+            const int idx = stack.takeLast();
+            const int x = idx % w;
+            const int y = idx / w;
+            const int neighbours[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
+            for (const auto &n : neighbours) {
+                const int nx = n[0], ny = n[1];
+                if (nx < 0 || nx >= w || ny < 0 || ny >= h)
+                    continue;
+                const int nidx = ny * w + nx;
+                if (!mask[nidx] && matches(pixelAt(nx, ny))) {
+                    mask[nidx] = 1;
+                    stack.append(nidx);
+                }
+            }
+        }
+    }
+
+    return mask;
+}
+
+QImage FilterManager::floodFill(const QImage &image, const QPoint &pos, const QColor &color, int tolerance)
 {
     if (image.isNull() || !image.rect().contains(pos))
         return image;
 
-    // Done in Qt rather than Magick floodFillColor: the fill colour's
-    // alpha is applied exactly, pixels outside the region keep their
-    // alpha, and no black-colour workaround is needed. Matching is
-    // exact (the paint bucket has no tolerance), 4-connected.
-    QImage result = image.convertToFormat(QImage::Format_ARGB32);
-    const QRgb target = result.pixel(pos);
-    const QRgb fill = color.rgba();
-    if (target == fill)
-        return result;
+    // Premultiplied, so that all fully transparent pixels compare as equal
+    const QVector<char> mask = matchMask(image.convertToFormat(QImage::Format_ARGB32_Premultiplied), pos, tolerance, false);
 
-    const int w = result.width();
-    const int h = result.height();
-    QVector<QPoint> stack;
-    stack.append(pos);
-    while (!stack.isEmpty()) {
-        const QPoint p = stack.takeLast();
-        QRgb *line = reinterpret_cast<QRgb *>(result.scanLine(p.y()));
-        if (line[p.x()] != target)
-            continue;
-        line[p.x()] = fill;
-        if (p.x() > 0)     stack.append(QPoint(p.x() - 1, p.y()));
-        if (p.x() < w - 1) stack.append(QPoint(p.x() + 1, p.y()));
-        if (p.y() > 0)     stack.append(QPoint(p.x(), p.y() - 1));
-        if (p.y() < h - 1) stack.append(QPoint(p.x(), p.y() + 1));
+    QImage result = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+    const QRgb src = qPremultiply(color.rgba());
+    const int inverse = 255 - qAlpha(src);
+    for (int y = 0; y < result.height(); ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(result.scanLine(y));
+        for (int x = 0; x < result.width(); ++x) {
+            if (!mask[y * result.width() + x])
+                continue;
+            // Blend the fill colour over the pixel according to its opacity
+            const QRgb dst = qPremultiply(line[x]);
+            line[x] = qUnpremultiply(qRgba(qRed(src) + (qRed(dst) * inverse + 127) / 255,
+                                           qGreen(src) + (qGreen(dst) * inverse + 127) / 255,
+                                           qBlue(src) + (qBlue(dst) * inverse + 127) / 255,
+                                           qAlpha(src) + (qAlpha(dst) * inverse + 127) / 255));
+        }
     }
+
     return result;
 }
 
@@ -1673,92 +1723,46 @@ QPolygon FilterManager::selectArea(const QImage &image, const QPoint &pos, int t
     // pixel-centre points; copy/crop therefore include one extra
     // transparent row/column at that edge, while clipping now covers
     // the full selected pixels instead of cutting their outer half.
+    // (A plain rectangle is excepted below, using inclusive corners.)
     if (image.isNull() || !image.rect().contains(pos))
         return QPolygon();
 
     const QImage img = image.convertToFormat(QImage::Format_ARGB32);
     const int w = img.width();
     const int h = img.height();
-    const QRgb target = img.pixel(pos);
-
-    // Tolerance is a percentage, as before (spin box range 0-100, passed
-    // to ImageMagick as colorFuzz = tolerance/100 * MaxRGB). Match that
-    // scale with a Euclidean RGBA distance: a pixel matches when its
-    // distance from the clicked colour is at most tolerance% of 255.
-    // Alpha participates, so a transparent region does not select an
-    // opaque region of the same RGB (or vice versa).
-    const double maxDist = qBound(0, tolerance, 100) / 100.0 * 255.0;
-    const double maxDist2 = maxDist * maxDist;
-    auto matches = [&](QRgb px) {
-        const int dr = qRed(px) - qRed(target);
-        const int dg = qGreen(px) - qGreen(target);
-        const int db = qBlue(px) - qBlue(target);
-        const int da = qAlpha(px) - qAlpha(target);
-        return dr * dr + dg * dg + db * db + da * da <= maxDist2;
-    };
-
-    QVector<char> mask(w * h, 0);
-    if (color) {
-        // Global colour select: every matching pixel, connected or not.
-        for (int y = 0; y < h; ++y) {
-            const QRgb *line = reinterpret_cast<const QRgb *>(img.constScanLine(y));
-            for (int x = 0; x < w; ++x)
-                if (matches(line[x]))
-                    mask[y * w + x] = 1;
-        }
-    } else {
-        // Contiguous select: 4-connected flood from the click point,
-        // matching against the clicked colour (not the neighbour), so
-        // the region cannot creep across a gradient.
-        QVector<int> stack;
-        stack.append(pos.y() * w + pos.x());
-        mask[pos.y() * w + pos.x()] = 1;
-        while (!stack.isEmpty()) {
-            const int idx = stack.takeLast();
-            const int x = idx % w;
-            const int y = idx / w;
-            const int neighbours[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
-            for (const auto &n : neighbours) {
-                const int nx = n[0], ny = n[1];
-                if (nx < 0 || nx >= w || ny < 0 || ny >= h)
-                    continue;
-                const int nidx = ny * w + nx;
-                if (!mask[nidx] && matches(img.pixel(nx, ny))) {
-                    mask[nidx] = 1;
-                    stack.append(nidx);
-                }
-            }
-        }
-    }
+    const QVector<char> mask = matchMask(img, pos, tolerance, color);
 
     auto selected = [&](int x, int y) {
         return x >= 0 && x < w && y >= 0 && y < h && mask[y * w + x];
     };
 
-    // Directed boundary edges on the corner grid ((w+1) x (h+1) vertices),
-    // each keeping the selected interior on its right. Every boundary
-    // edge is emitted exactly once, so following unused edges decomposes
-    // the boundary into closed loops (outer contours, hole contours and
-    // disjoint-region contours alike).
+    // Trace the mask boundary along pixel corners, keeping the selection on the right of each edge
     const int vw = w + 1;
     QHash<int, QVector<int>> outgoing;
+    QVector<int> starts;
     auto addEdge = [&](int x1, int y1, int x2, int y2) {
-        outgoing[y1 * vw + x1].append(y2 * vw + x2);
+        const int from = y1 * vw + x1;
+        outgoing[from].append(y2 * vw + x2);
+        starts.append(from);
     };
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             if (!selected(x, y))
                 continue;
-            if (!selected(x, y - 1)) addEdge(x, y, x + 1, y);         // top, east
-            if (!selected(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1); // right, south
-            if (!selected(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1); // bottom, west
-            if (!selected(x - 1, y)) addEdge(x, y + 1, x, y);         // left, north
+            if (!selected(x, y - 1)) addEdge(x, y, x + 1, y);
+            if (!selected(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1);
+            if (!selected(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1);
+            if (!selected(x - 1, y)) addEdge(x, y + 1, x, y);
         }
     }
 
     QPolygon polygon;
-    while (!outgoing.isEmpty()) {
-        const int start = outgoing.constBegin().key();
+    int loopCount = 0;
+    // Walking starts once is linear; repeatedly asking the shrinking hash for begin() is not
+    for (const int start : std::as_const(starts)) {
+        if (!outgoing.contains(start))
+            continue;
+
         QPolygon loop;
         int cur = start;
         do {
@@ -1770,7 +1774,7 @@ QPolygon FilterManager::selectArea(const QImage &image, const QPoint &pos, int t
             cur = next;
         } while (cur != start);
 
-        // Drop collinear vertices (long straight runs become one segment).
+        // Drop collinear vertices
         if (loop.size() > 2) {
             QPolygon simplified;
             for (int i = 0; i < loop.size(); ++i) {
@@ -1784,20 +1788,18 @@ QPolygon FilterManager::selectArea(const QImage &image, const QPoint &pos, int t
                 loop = simplified;
         }
 
+        ++loopCount;
         if (polygon.isEmpty()) {
             polygon = loop;
         } else {
-            // Join this loop with a degenerate bridge from the first
-            // loop's start point: go there, traverse the loop, and come
-            // back along the same segment, so odd-even fill is unchanged
-            // outside the loop itself. Start the loop at its vertex
-            // nearest the anchor to keep the bridge short.
+            // Join holes and separate regions with a bridge walked both ways,
+            // which cancels out under the odd-even fill rule
             const QPoint anchor = polygon.first();
             int nearest = 0;
             int nearestDist = INT_MAX;
             for (int i = 0; i < loop.size(); ++i) {
-                const QPoint d = loop[i] - anchor;
-                const int dist = d.x() * d.x() + d.y() * d.y();
+                const QPoint delta = loop[i] - anchor;
+                const int dist = delta.x() * delta.x() + delta.y() * delta.y();
                 if (dist < nearestDist) {
                     nearestDist = dist;
                     nearest = i;
@@ -1809,6 +1811,13 @@ QPolygon FilterManager::selectArea(const QImage &image, const QPoint &pos, int t
             polygon.append(loop[nearest]);
             polygon.append(anchor);
         }
+    }
+
+    // A plain rectangle uses the same inclusive corners as the Rectangle tool,
+    // so that copy and crop take exactly the selected pixels
+    if (loopCount == 1 && polygon.size() == 4) {
+        const QRect bounds = polygon.boundingRect();
+        return QPolygon(QRect(bounds.topLeft(), bounds.bottomRight() - QPoint(1, 1)));
     }
 
     return polygon;

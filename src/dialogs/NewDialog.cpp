@@ -25,6 +25,7 @@
 #include <QMouseEvent>
 #include <QColorDialog>
 #include <QSettings>
+#include <QSignalBlocker>
 
 #include "NewDialog.h"
 #include "ui_NewDialog.h"
@@ -108,49 +109,7 @@ void NewDialog::setImageSize(QSize size)
     if (original_height_px > 0)
         imageRatio = original_width_px / original_height_px;
 
-    // Display the pixel size converted into the current unit. Writing the
-    // raw pixel count into a Cm/Inches spinbox made valueChanged convert
-    // it back as centimetres/inches and inflate the size by the DPI.
-    // Signals are blocked so the rounded display value cannot drift the
-    // exact pixel size stored above.
-    float resolution_in = ui->imageRvalue->value();
-    if (ui->imageResCombo->currentIndex() == PPM)
-        resolution_in = resolution_in * CM_IN_INCH;
-    if (!(resolution_in > 0))
-        resolution_in = 96.0f;
-
-    double displayWidth = width_px;
-    double displayHeight = height_px;
-    int decimals = 0;
-    if (currentUnit == CM) {
-        decimals = 2;
-        displayWidth = width_px / resolution_in * CM_IN_INCH;
-        displayHeight = height_px / resolution_in * CM_IN_INCH;
-    } else if (currentUnit == IN) {
-        decimals = 2;
-        displayWidth = width_px / resolution_in;
-        displayHeight = height_px / resolution_in;
-    } else if (currentUnit == PCT) {
-        // Base must be updated before the spinboxes so valueChanged uses the right base
-        base_width_px  = size.width();
-        base_height_px = size.height();
-        decimals = 2;
-        displayWidth = 100.0;
-        displayHeight = 100.0;
-    }
-
-    ui->imageWvalue->blockSignals(true);
-    ui->imageHvalue->blockSignals(true);
-    ui->imageWvalue->setDecimals(decimals);
-    ui->imageHvalue->setDecimals(decimals);
-    ui->imageWvalue->setValue(displayWidth);
-    ui->imageHvalue->setValue(displayHeight);
-    ui->imageWvalue->blockSignals(false);
-    ui->imageHvalue->blockSignals(false);
-
-    ui->pixelWvalue->setValue(width_px);
-    ui->pixelHvalue->setValue(height_px);
-    ui->memoryValue->setValue((((width_px * height_px) * 3) / 1024) / 1024);
+    on_imageWHcombo_currentIndexChanged(currentUnit);
 }
 
 QColor NewDialog::backgroundColor() const
@@ -264,11 +223,13 @@ void NewDialog::on_imageWHcombo_currentIndexChanged(int index)
     if (!(resoulution_in > 0))
         resoulution_in = 96.0f;
 
-    // Block valueChanged while redisplaying: it would recompute width_px/
-    // height_px from the rounded Cm/Inches/Percent text and drift the
-    // exact pixel size on every unit or resolution switch.
-    ui->imageWvalue->blockSignals(true);
-    ui->imageHvalue->blockSignals(true);
+    // This only changes how the size is displayed. Without blocking, the rounded
+    // display values would be converted back and alter the pixel size.
+    const QSignalBlocker widthBlocker(ui->imageWvalue);
+    const QSignalBlocker heightBlocker(ui->imageHvalue);
+    width_px = qMax(width_px, 1.0f);
+    height_px = qMax(height_px, 1.0f);
+
     if(index == PX)
     {
         currentUnit = index;
@@ -303,11 +264,10 @@ void NewDialog::on_imageWHcombo_currentIndexChanged(int index)
         ui->imageWvalue->setValue(base_width_px  > 0 ? width_px  / base_width_px  * 100.0f : 100.0f);
         ui->imageHvalue->setValue(base_height_px > 0 ? height_px / base_height_px * 100.0f : 100.0f);
     }
-    ui->imageWvalue->blockSignals(false);
-    ui->imageHvalue->blockSignals(false);
+
     ui->pixelWvalue->setValue(width_px);
     ui->pixelHvalue->setValue(height_px);
-    ui->memoryValue->setValue((((width_px * height_px) * 3) / 1024) / 1024);
+    ui->memoryValue->setValue((((width_px * height_px) * 3)/1024)/1024);
 }
 
 void NewDialog::on_imageRvalue_valueChanged(double value)

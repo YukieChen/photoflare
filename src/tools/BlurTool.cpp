@@ -123,6 +123,8 @@ void BlurTool::onMousePress(const QPoint &pos, Qt::MouseButton button)
     Q_UNUSED(button);
     d->lastPos = pos;
     const QImage *image = dynamic_cast<QImage*>(m_paintDevice);
+    if (!image)
+        return;
     d->origin = *image;
     onMouseMove(pos);
 }

@@ -26,7 +26,8 @@ class ColourPickerToolPrivate
 public:
     QPoint lastPos;
     Qt::MouseButton mouseButton = Qt::NoButton;
-    QCursor cursor = QCursor(QPixmap (QString(":/cursors/assets/cursors/color-picker.png")));
+    // Hotspot is the dropper tip in the 24x24 icon.
+    QCursor cursor = QCursor(QPixmap (QString(":/cursors/assets/cursors/color-picker.png")), 5, 19);
 };
 
 ColourPickerTool::ColourPickerTool(QObject *parent)

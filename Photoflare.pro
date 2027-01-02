@@ -32,6 +32,14 @@ win32-msvc {
     QMAKE_CXXFLAGS += /wd4828
 }
 
+# OpenMP for the multi-threaded filters on Windows. MSVC links vcomp140.dll
+# automatically; it has to ship with the application.
+win32-msvc: QMAKE_CXXFLAGS += /openmp
+win32-g++ {
+    QMAKE_CXXFLAGS += -fopenmp
+    LIBS += -fopenmp
+}
+
 # Project settings for Linux and Hurd. Adjust the paths as needed on your system.
 linux|hurd {
     INCLUDEPATH += /usr/include/GraphicsMagick
@@ -58,7 +66,40 @@ macx {
   ICON = $$PWD/assets/macos/photoflare.icns
 }
 
+# HEIC/HEIF (iPhone photos) through libheif. Optional for local builds;
+# release builds pass CONFIG+=require_heif so it cannot be silently left out.
+win32 {
+    LIBHEIF_DIR = $$PWD/external/libheif
+    exists($$LIBHEIF_DIR/include/libheif/heif.h) {
+        INCLUDEPATH += $$LIBHEIF_DIR/include
+        LIBS += -L$$LIBHEIF_DIR/lib -lheif
+        CONFIG += has_heif
+    }
+}
+linux|hurd {
+    CONFIG += link_pkgconfig
+    packagesExist(libheif) {
+        PKGCONFIG += libheif
+        CONFIG += has_heif
+    }
+}
+macx {
+    HEIF_PREFIX = $$system(brew --prefix libheif 2>/dev/null)
+    exists($$HEIF_PREFIX/include/libheif/heif.h) {
+        INCLUDEPATH += $$HEIF_PREFIX/include
+        LIBS += -L$$HEIF_PREFIX/lib -lheif
+        CONFIG += has_heif
+    }
+}
+has_heif {
+    DEFINES += PHOTOFLARE_HEIF
+} else {
+    require_heif: error("libheif not found, but CONFIG+=require_heif was set")
+    message("libheif not found - building without HEIC/HEIF support")
+}
+
 SOURCES += src/main.cpp \
+    src/HeifLoader.cpp \
     src/SingleInstance.cpp \
     src/mainwindow.cpp \
     src/dialogs/aboutdialog.cpp \
@@ -100,6 +141,7 @@ SOURCES += src/main.cpp \
     src/toolSettings/SprayCanSettingsWidget.cpp \
     src/toolSettings/LineSettingsWidget.cpp \
     src/toolSettings/MagicWandSettingsWidget.cpp \
+    src/toolSettings/PaintBucketSettingsWidget.cpp \
     src/toolSettings/StampSettingsWidget.cpp \
     src/toolSettings/BlurSettingsWidget.cpp \
     src/progress/QProgressIndicator.cpp \
@@ -121,6 +163,7 @@ SOURCES += src/main.cpp \
     src/dialogs/dropshadowdialog.cpp
 
 HEADERS += src/mainwindow.h \
+    src/HeifLoader.h \
     src/SingleInstance.h \
     src/plugins/AppContext.h \
     src/plugins/IPhotoflarePlugin.h \
@@ -166,6 +209,7 @@ HEADERS += src/mainwindow.h \
     src/toolSettings/SprayCanSettingsWidget.h \
     src/toolSettings/LineSettingsWidget.h \
     src/toolSettings/MagicWandSettingsWidget.h \
+    src/toolSettings/PaintBucketSettingsWidget.h \
     src/toolSettings/StampSettingsWidget.h \
     src/toolSettings/BlurSettingsWidget.h \
     src/widgets/imagepositionwidget.h \
@@ -208,6 +252,7 @@ FORMS += src/mainwindow.ui \
     src/toolSettings/SprayCanSettingsWidget.ui \
     src/toolSettings/LineSettingsWidget.ui \
     src/toolSettings/MagicWandSettingsWidget.ui \
+    src/toolSettings/PaintBucketSettingsWidget.ui \
     src/toolSettings/StampSettingsWidget.ui \
     src/toolSettings/BlurSettingsWidget.ui \
     src/toolSettings/erasersettingswidget.ui \

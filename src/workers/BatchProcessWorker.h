@@ -73,6 +73,7 @@ private:
         int brightness = 0;
         int saturation = 0;
         int contrast = 0;
+        int contrastChannel = 0;
         double gamma = 1.0;
     };
     Params m_params;

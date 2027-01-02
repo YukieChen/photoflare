@@ -135,7 +135,7 @@ public:
     QImage applyShadowsHighlights(const QImage &image, int shadows,
                                   int highlights, int radius);
     QImage autoContrast(const QImage &image);
-    QImage floodFill(const QImage &image, const QPoint &pos, const QColor &color);
+    QImage floodFill(const QImage &image, const QPoint &pos, const QColor &color, int tolerance);
     QPolygon selectArea(const QImage &image, const QPoint &pos, int tolerance, bool color);
     QImage floodFillOpacity(const QImage &image, const QColor &color, int opacity);
     QImage negative(const QImage &image);

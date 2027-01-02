@@ -31,36 +31,27 @@ public:
     {
         primaryPen = QPen(QBrush(), 1, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
         secondaryPen = QPen(QBrush(), 1, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-        mouseButton = Qt::NoButton;
-        radius = 10;
-        pressure = 10;
-        step = 1;
-        fixed = false;
-        precise = false;
-        diffuse = false;
-        selectMode = false;
-        pressSelectMode = false;
         selectPos = QPoint(0,0);
         offset = QPoint(0,0);
-        firstRun = true;
-        opacity = 1.0f;
     }
     QPoint lastPos;
     QPen primaryPen;
     QPen secondaryPen;
-    Qt::MouseButton mouseButton;
-    int radius;
-    int pressure;
-    int step;
-    bool fixed;
-    bool precise;
-    bool diffuse;
-    bool selectMode;
-    bool pressSelectMode;
-    bool firstRun;
+    int radius = 10;
+    int pressure = 10;
+    int step = 1;
+    bool fixed = false;
+    bool precise = false;
+    bool diffuse = false;
+    bool selectMode = false;
+    bool sourcePicked = false;
+    // Set once the first stroke after picking a source has fixed the offset.
+    bool offsetSet = false;
+    // True only while dragging a stroke that clones, not one that picks a source.
+    bool painting = false;
     QPoint selectPos;
     QPoint offset;
-    float opacity;
+    float opacity = 1.0f;
     QImage origin;
 };
 
@@ -135,7 +126,9 @@ void StampTool::reset()
     d->selectMode = false;
     d->selectPos = QPoint(0, 0);
     d->offset = QPoint(0, 0);
-    d->firstRun = true;
+    d->sourcePicked = false;
+    d->offsetSet = false;
+    d->painting = false;
     d->origin = QImage();
 }
 
@@ -149,48 +142,53 @@ QCursor StampTool::getCursor()
 
 void StampTool::onMousePress(const QPoint &pos, Qt::MouseButton button)
 {
-    d->pressSelectMode = d->selectMode;
-    if(d->firstRun == true)
+    Q_UNUSED(button);
+    d->painting = false;
+
+    if(d->selectMode)
+    {
+        d->selectPos = pos;
+        d->sourcePicked = true;
+        d->offsetSet = false;
+        return;
+    }
+
+    if(!d->sourcePicked)
     {
         QMessageBox msgBox;
         msgBox.setWindowTitle("CloneStamp Tool");
         msgBox.setText("Use [CTRL+left click] to select clone area.");
         msgBox.exec();
+        return;
     }
-    if(d->firstRun == false)
+
+    if (!m_paintDevice)
+        return;
+
+    // Fixed mode restarts from the source each stroke; otherwise the offset is kept.
+    if(d->fixed || !d->offsetSet)
     {
-        Q_UNUSED(button);
-        d->lastPos = pos;
-        d->mouseButton = button;
-        d->opacity = d->pressure / 10.0f;
-
-        if(d->selectMode)
-        {
-            d->selectPos = pos;
-        }
-        else
-        {
-            if(d->selectPos.x() >= 0 || d->fixed)
-                d->offset = pos - d->selectPos;
-            else
-                d->selectPos = pos - d->offset;
-
-            if (m_paintDevice) {
-                const QImage *image = dynamic_cast<QImage*>(m_paintDevice);
-                d->origin = *image;
-                onMouseMove(pos);
-            }
-        }
+        d->offset = pos - d->selectPos;
+        d->offsetSet = true;
     }
+
+    d->lastPos = pos;
+    d->opacity = d->pressure / 10.0f;
+    const QImage *image = dynamic_cast<QImage*>(m_paintDevice);
+    if (!image)
+        return;
+    d->origin = *image;
+    d->painting = true;
+    onMouseMove(pos);
 }
 
 void StampTool::onMouseMove(const QPoint &pos)
 {
-    if (d->selectMode || d->mouseButton == Qt::NoButton || d->origin.isNull())
-        return;
-    if (m_paintDevice)
+    if (m_paintDevice && d->painting && !d->selectMode && !d->origin.isNull())
     {
         const QImage *image = dynamic_cast<QImage*>(m_paintDevice);
+        if (!image)
+            return;
         QImage surface = QImage(image->size(), QImage::Format_ARGB32_Premultiplied);
         QPainter cursor(&surface);
         cursor.setCompositionMode(QPainter::CompositionMode_Source);
@@ -279,10 +277,9 @@ void StampTool::onMouseMove(const QPoint &pos)
 void StampTool::onMouseRelease(const QPoint &pos)
 {
     Q_UNUSED(pos);
-    d->mouseButton = Qt::NoButton;
-    if(!d->pressSelectMode && !d->fixed)
-        d->selectPos.setX(-1);
-
+    if(!d->painting)
+        return;
+    d->painting = false;
     emit painted(m_paintDevice);
 }
 
@@ -291,7 +288,6 @@ void StampTool::onKeyPressed(QKeyEvent * keyEvent)
     if(keyEvent->key() == Qt::Key_Control)
     {
         d->selectMode = true;
-        d->firstRun = false;
         emit cursorChanged(Qt::ArrowCursor);
     }
 }
