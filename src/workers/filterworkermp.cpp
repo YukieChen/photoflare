@@ -127,9 +127,7 @@ void FilterWorkerMP::process()
     QVector<QImage> slices(sliceCount);
     QVector<int> sliceTops(sliceCount);
 
-    #pragma omp parallel shared(currentImage, slices, sliceTops, errorReported) firstprivate(sliceCount, w, h, overlap)
-{
-    #pragma omp for schedule(dynamic) nowait
+    #pragma omp parallel for schedule(dynamic)
     for(int thread=0;thread<sliceCount;thread++) {
         // Partition [0, h) into sliceCount contiguous, non-empty ranges
         // that together cover every row exactly once.
@@ -388,7 +386,6 @@ void FilterWorkerMP::process()
                              ? newImageSlice
                              : newImageSlice.copy(0, top - sourceTop, w, bottom - top);
     }
-}
 
     QImage newImage;
     if (sliceCount == 1) {

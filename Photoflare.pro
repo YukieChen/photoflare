@@ -16,7 +16,7 @@ INCLUDEPATH += ./src/widgets \
                ./src/dialogs \
                ./src/tools \
                ./src/progress \
-               ./src/managers
+               ./src/managers \
                ./src/workers
 
 # Project settings for Windows. Adjust the paths as needed on your system.
