@@ -243,6 +243,12 @@ void MainWindow::setupWorkspace()
     layerDock->setWidget(m_layerPanel);
     addDockWidget(Qt::RightDockWidgetArea, layerDock);
 
+    // View > Layers reopens the panel after its close button is clicked.
+    // toggleViewAction() is checkable and stays in sync with dock visibility.
+    QAction *layersViewAction = layerDock->toggleViewAction();
+    layersViewAction->setText(tr("Layers"));
+    ui->menuView->insertAction(ui->actionShow_grid, layersViewAction);
+
     // Layer menu mirrors the panel for keyboard use. Ctrl+J is already
     // Image Properties, so Duplicate Layer takes Ctrl+Shift+J.
     // Layer sits next to Image (before Selection/Adjust), like other editors.
