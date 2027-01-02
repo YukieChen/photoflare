@@ -113,8 +113,15 @@ void textDialog::updateFont()
     currentColor = ui->textColour->palette().color(QPalette::Window).name();
 }
 
-void textDialog::editText(const QString &text, const QFont &font, const QColor &color)
+void textDialog::editText(const QString &text, const QFont &font, const QColor &color,
+                          bool antialias, const QString &position)
 {
+    antialiasEnabled = antialias;
+    ui->checkBoxAntialias->setChecked(antialias);
+    setFontPosition(position);
+    ui->alignleftButton->setChecked(position == QStringLiteral("left"));
+    ui->aligncenterButton->setChecked(position == QStringLiteral("center"));
+    ui->alignRightButton->setChecked(position == QStringLiteral("right"));
     ui->fontComboBox->setCurrentFont(font);
     ui->fontSizeSpinner->setValue(font.pixelSize());
     ui->checkBoxBold->setChecked(font.bold());
@@ -163,8 +170,7 @@ void textDialog::on_checkBoxUnderline_toggled(bool checked)
 
 void textDialog::on_checkBoxAntialias_toggled(bool checked)
 {
-    Q_UNUSED(checked);
-    antialiasEnabled = true;
+    antialiasEnabled = checked;
 }
 
 void textDialog::on_buttonBoxtextDialog_accepted()

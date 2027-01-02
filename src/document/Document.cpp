@@ -18,6 +18,7 @@
 #include "Document.h"
 
 #include <QCoreApplication>
+#include <QFontMetricsF>
 
 Document::Document(const QImage &image)
 {
@@ -104,4 +105,42 @@ QImage Document::compositeRegion(const QRect &region, int replaceIndex,
     }
     painter.end();
     return result;
+}
+
+QSizeF measureText(const QString &text, const QFont &font)
+{
+    const QFontMetricsF metrics(font);
+    const QRectF bounds = metrics.boundingRect(
+                QRectF(0, 0, 100000, 100000),
+                Qt::TextWordWrap, text);
+    // boundingRect of a huge rect wraps nothing; width is the longest
+    // line. Pad so italic/underline overhang is not clipped.
+    const qreal pad = qMax(2.0, metrics.height() * 0.15);
+    return QSizeF(bounds.width() + pad * 2, bounds.height() + pad * 2);
+}
+
+void renderTextLayer(Layer &layer, const QSize &canvasSize)
+{
+    QImage image(canvasSize, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    if (!layer.text.isEmpty() && layer.textRect.width() > 0
+            && layer.textRect.height() > 0) {
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::TextAntialiasing,
+                              layer.textAntialias);
+        painter.setPen(layer.color);
+        painter.setFont(layer.font);
+        painter.translate(layer.textRect.center());
+        painter.rotate(layer.textRotation);
+        const QRectF box(-layer.textRect.width() / 2.0,
+                         -layer.textRect.height() / 2.0,
+                         layer.textRect.width(),
+                         layer.textRect.height());
+        painter.drawText(box,
+                         Qt::TextWordWrap | layer.textAlignment
+                         | Qt::AlignVCenter,
+                         layer.text);
+        painter.end();
+    }
+    layer.image = image;
 }

@@ -130,7 +130,7 @@ LayerPanel::LayerPanel(QWidget *parent)
     m_list->setDragEnabled(true);
     m_list->setAcceptDrops(true);
     m_list->setDropIndicatorShown(true);
-    m_list->setToolTip(tr("Drag layers to reorder"));
+    m_list->setToolTip(tr("Drag layers to reorder; double-click a text layer to edit it"));
     layout->addWidget(m_list);
 
     auto *buttonRow = new QHBoxLayout();
@@ -230,8 +230,26 @@ LayerPanel::LayerPanel(QWidget *parent)
             const QString prefix = QStringLiteral("\U0001F512 ");
             if (text.startsWith(prefix))
                 text = text.mid(prefix.size());
+            if (m_widget->layerIsText(index)
+                    && text.startsWith(QStringLiteral("T  ")))
+                text = text.mid(3);
             if (text != m_widget->layerName(index))
                 m_widget->renameLayer(index, text);
+        }
+    });
+
+    connect(m_list, &QListWidget::itemDoubleClicked, this,
+            [this](QListWidgetItem *item) {
+        if (!m_widget || !item)
+            return;
+        const int index = rowToLayerIndex(m_list->row(item));
+        if (m_widget->layerIsText(index)) {
+            // Text layers re-edit on double-click instead of renaming;
+            // the inline editor QListWidget just opened is closed by
+            // refreshing the list.
+            m_widget->setActiveLayer(index);
+            emit editTextLayerRequested(index);
+            refresh();
         }
     });
 
@@ -336,9 +354,14 @@ void LayerPanel::refresh()
             item->setData(Qt::UserRole, index);
             item->setCheckState(m_widget->layerVisible(index)
                                     ? Qt::Checked : Qt::Unchecked);
+            if (m_widget->layerIsText(index)) {
+                item->setText(QStringLiteral("T  ")
+                              + m_widget->layerName(index));
+                item->setToolTip(tr("Text layer — double-click to edit"));
+            }
             if (m_widget->layerLocked(index))
                 item->setText(QStringLiteral("\U0001F512 ")
-                              + m_widget->layerName(index));
+                              + item->text());
             const qint64 key = m_widget->layerImageCacheKey(index);
             auto cached = m_thumbCache.constFind(key);
             if (cached != m_thumbCache.constEnd()) {
@@ -439,7 +462,7 @@ void LayerPanel::retranslateUi()
     for (int i = 0; i < m_blendCombo->count()
              && i < int(sizeof(kBlendModeNames) / sizeof(kBlendModeNames[0])); ++i)
         m_blendCombo->setItemText(i, tr(kBlendModeNames[i]));
-    m_list->setToolTip(tr("Drag layers to reorder"));
+    m_list->setToolTip(tr("Drag layers to reorder; double-click a text layer to edit it"));
     m_addButton->setText(tr("New"));
     m_duplicateButton->setText(tr("Duplicate"));
     m_deleteButton->setText(tr("Delete"));

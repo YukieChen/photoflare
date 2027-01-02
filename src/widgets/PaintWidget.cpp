@@ -563,6 +563,9 @@ public:
             document = Document(image);
         } else {
             document.activeImage() = image;
+            // A filter result replaces the pixels; the layer is no
+            // longer editable text (undo restores it).
+            document.activeLayer().isText = false;
         }
         this->updateImageCanvas();
         // Adjust the grid if the image size changed and the grid is currently enabled
@@ -627,6 +630,10 @@ public:
     QDoubleSpinBox *transformHSpin = nullptr;
     QDoubleSpinBox *transformAngleSpin = nullptr;
     bool transformSyncing = false;
+    // Text-layer transform: preview/confirm re-render from parameters
+    // (crisp at any scale) instead of resampling baked pixels.
+    QSizeF transformTextBaseSize;
+    int transformTextBaseFontPx = 0;
 
     QTransform transformMatrix() const
     {
@@ -681,6 +688,29 @@ public:
 
     void updateTransformPreview()
     {
+        if (transformLayer >= 0 && transformLayer < document.layerCount()
+                && document.layers.at(transformLayer).isText) {
+            Layer preview = document.layers.at(transformLayer);
+            preview.textRect = QRectF(
+                        transformCenter.x() - transformSize.width() / 2.0,
+                        transformCenter.y() - transformSize.height() / 2.0,
+                        transformSize.width(), transformSize.height());
+            preview.textRotation = transformAngle;
+            if (transformTextBaseSize.height() > 0
+                    && transformTextBaseFontPx > 0) {
+                const qreal ratio = transformSize.height()
+                        / transformTextBaseSize.height();
+                preview.font.setPixelSize(qMax(1, qRound(
+                        transformTextBaseFontPx * ratio)));
+            }
+            renderTextLayer(preview, document.canvasSize());
+            transformPreview = preview.image;
+            canvas->m_transformPreview = &transformPreview;
+            canvas->m_transformLayer = transformLayer;
+            canvas->update();
+            syncTransformDialog();
+            return;
+        }
         transformPreview = QImage(document.canvasSize(),
                                   QImage::Format_ARGB32_Premultiplied);
         transformPreview.fill(Qt::transparent);
@@ -738,6 +768,21 @@ public:
     {
         if (transforming)
             return true;
+        if (document.activeLayer().isText) {
+            const Layer &layer = document.activeLayer();
+            transformContent = QImage();
+            transformCenter = layer.textRect.center();
+            transformSize = layer.textRect.size();
+            transformAngle = layer.textRotation;
+            transformTextBaseSize = layer.textRect.size();
+            transformTextBaseFontPx = layer.font.pixelSize() > 0
+                    ? layer.font.pixelSize() : 12;
+            transformLayer = document.activeIndex();
+            transforming = true;
+            transformDragMode = -1;
+            updateTransformPreview();
+            return true;
+        }
         const QImage image = document.activeImage().convertToFormat(
                     QImage::Format_ARGB32_Premultiplied);
         // Bounding box of non-transparent content.
@@ -771,8 +816,26 @@ public:
         if (!transforming)
             return;
         if (bake && transformLayer >= 0
-                && transformLayer < document.layerCount())
-            document.layers[transformLayer].image = transformPreview;
+                && transformLayer < document.layerCount()) {
+            Layer &layer = document.layers[transformLayer];
+            if (layer.isText) {
+                layer.textRect = QRectF(
+                            transformCenter.x() - transformSize.width() / 2.0,
+                            transformCenter.y() - transformSize.height() / 2.0,
+                            transformSize.width(), transformSize.height());
+                layer.textRotation = transformAngle;
+                if (transformTextBaseSize.height() > 0
+                        && transformTextBaseFontPx > 0) {
+                    const qreal ratio = transformSize.height()
+                            / transformTextBaseSize.height();
+                    layer.font.setPixelSize(qMax(1, qRound(
+                            transformTextBaseFontPx * ratio)));
+                }
+                renderTextLayer(layer, document.canvasSize());
+            } else {
+                layer.image = transformPreview;
+            }
+        }
         transforming = false;
         transformLayer = -1;
         transformDragMode = -1;
@@ -926,7 +989,11 @@ public:
             hotspotVisible = false;
             updateImageCanvas();
         }
-        if (currentTool && document.activeLayer().locked) {
+        if (currentTool && (document.activeLayer().locked
+                            || document.activeLayer().isText)) {
+            // Text layers are parameterised: painting tools would be
+            // overwritten by the next re-render, so only non-painting
+            // tools act (merge/flatten first to rasterise).
             // Locked layer: only non-painting tools may act.
             const QString toolClass =
                     QString::fromLatin1(currentTool->metaObject()->className());
@@ -1485,9 +1552,22 @@ void PaintWidget::resizeDocument(const QSize &newSize)
 {
     if (newSize.isEmpty() || newSize == d->document.canvasSize())
         return;
+    const QSize oldSize = d->document.canvasSize();
     for (Layer &layer : d->document.layers) {
         layer.image = layer.image.scaled(newSize, Qt::IgnoreAspectRatio,
                                          Qt::SmoothTransformation);
+        if (layer.isText && oldSize.width() > 0 && oldSize.height() > 0) {
+            const qreal sx = qreal(newSize.width()) / oldSize.width();
+            const qreal sy = qreal(newSize.height()) / oldSize.height();
+            layer.textRect = QRectF(layer.textRect.x() * sx,
+                                    layer.textRect.y() * sy,
+                                    layer.textRect.width() * sx,
+                                    layer.textRect.height() * sy);
+            if (layer.font.pixelSize() > 0)
+                layer.font.setPixelSize(qMax(1, qRound(
+                        layer.font.pixelSize() * sy)));
+            renderTextLayer(layer, newSize);
+        }
     }
     setSceneRect(QRect(QPoint(0, 0), newSize));
     if (!d->selection.isEmpty()) {
@@ -1643,7 +1723,12 @@ void PaintWidget::duplicateLayer()
         painter.drawImage(0, 0, copy.image);
         painter.end();
         copy.image = masked;
+        copy.isText = false; // masked pixels are no longer editable text
         copy.name = tr("Layer %1").arg(layerCount() + 1);
+    } else if (copy.isText) {
+        // Offset the copy so it does not hide exactly under the original.
+        copy.textRect.translate(10, 10);
+        renderTextLayer(copy, d->document.canvasSize());
     }
     const int insertAt = activeLayerIndex() + 1;
     d->document.layers.insert(insertAt, copy);
@@ -1780,6 +1865,7 @@ void PaintWidget::mergeLayerDown()
         painter.end();
     }
     lower.image = merged;
+    lower.isText = false; // merged pixels are no longer editable text
     lower.visible = true;
     lower.opacity = 1.0;
     lower.blendMode = QPainter::CompositionMode_SourceOver;
@@ -1835,6 +1921,141 @@ void PaintWidget::pasteImageAsLayer(const QImage &image)
     d->document.layers.insert(insertAt, layer);
     d->document.setActiveIndex(insertAt);
     commitLayerChange();
+}
+
+
+namespace {
+int alignmentFromPosition(const QString &position)
+{
+    if (position == QStringLiteral("center"))
+        return Qt::AlignHCenter;
+    if (position == QStringLiteral("right"))
+        return Qt::AlignRight;
+    return Qt::AlignLeft;
+}
+QString positionFromAlignment(int alignment)
+{
+    if (alignment == Qt::AlignHCenter)
+        return QStringLiteral("center");
+    if (alignment == Qt::AlignRight)
+        return QStringLiteral("right");
+    return QStringLiteral("left");
+}
+QString textLayerName(const QString &text)
+{
+    QString first = text.section(QLatin1Char('\n'), 0, 0).trimmed();
+    if (first.size() > 24)
+        first = first.left(24) + QStringLiteral("…");
+    return first.isEmpty() ? QStringLiteral("Text") : first;
+}
+} // namespace
+
+bool PaintWidget::layerIsText(int index) const
+{
+    return index >= 0 && index < layerCount()
+            && d->document.layers.at(index).isText;
+}
+
+void PaintWidget::addTextLayer(const QString &text, const QFont &font,
+                               const QColor &color, bool antialias,
+                               const QString &position)
+{
+    if (!isEnabled() || d->transforming || text.trimmed().isEmpty())
+        return;
+    const QSize canvas = d->document.canvasSize();
+    Layer layer;
+    layer.isText = true;
+    layer.text = text;
+    layer.font = font;
+    if (layer.font.pixelSize() <= 0)
+        layer.font.setPixelSize(24);
+    layer.color = color;
+    layer.textAntialias = antialias;
+    layer.textAlignment = alignmentFromPosition(position);
+    const QSizeF size = measureText(text, layer.font);
+    QRectF rect(QPointF(0, 0), size);
+    if (position == QStringLiteral("center"))
+        rect.moveCenter(QPointF(canvas.width() / 2.0, canvas.height() / 2.0));
+    else if (position == QStringLiteral("right"))
+        rect.moveCenter(QPointF(canvas.width() - size.width() / 2.0,
+                                canvas.height() / 2.0));
+    else
+        rect.moveTo(QPointF(0, canvas.height() / 2.0 - size.height() / 2.0));
+    layer.textRect = rect;
+    layer.name = textLayerName(text);
+    renderTextLayer(layer, canvas);
+    const int insertAt = activeLayerIndex() + 1;
+    d->document.layers.insert(insertAt, layer);
+    d->document.setActiveIndex(insertAt);
+    commitLayerChange();
+}
+
+bool PaintWidget::textLayerParams(int index, QString *text, QFont *font,
+                                  QColor *color, bool *antialias,
+                                  QString *position) const
+{
+    if (!layerIsText(index))
+        return false;
+    const Layer &layer = d->document.layers.at(index);
+    if (text) *text = layer.text;
+    if (font) *font = layer.font;
+    if (color) *color = layer.color;
+    if (antialias) *antialias = layer.textAntialias;
+    if (position) *position = positionFromAlignment(layer.textAlignment);
+    return true;
+}
+
+void PaintWidget::updateTextLayer(int index, const QString &text,
+                                  const QFont &font, const QColor &color,
+                                  bool antialias, const QString &position)
+{
+    if (!isEnabled() || d->transforming || !layerIsText(index)
+            || text.trimmed().isEmpty() || layerLocked(index))
+        return;
+    Layer &layer = d->document.layers[index];
+    const QPointF centre = layer.textRect.center();
+    layer.text = text;
+    layer.font = font;
+    if (layer.font.pixelSize() <= 0)
+        layer.font.setPixelSize(24);
+    layer.color = color;
+    layer.textAntialias = antialias;
+    layer.textAlignment = alignmentFromPosition(position);
+    // Keep centre and rotation; box resizes to the edited text so a
+    // longer line is not clipped by the old box.
+    QRectF rect(QPointF(0, 0), measureText(text, layer.font));
+    rect.moveCenter(centre);
+    layer.textRect = rect;
+    layer.name = textLayerName(text);
+    renderTextLayer(layer, d->document.canvasSize());
+    d->document.setActiveIndex(index);
+    commitLayerChange();
+}
+
+void PaintWidget::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton && !d->transforming) {
+        const QPointF pos = mapToScene(event->pos());
+        // Topmost visible text layer whose (rotated) box holds the point.
+        for (int i = layerCount() - 1; i >= 0; --i) {
+            const Layer &layer = d->document.layers.at(i);
+            if (!layer.isText || !layer.visible)
+                continue;
+            QTransform t;
+            t.translate(layer.textRect.center().x(),
+                        layer.textRect.center().y());
+            t.rotate(layer.textRotation);
+            const QPointF local = t.inverted().map(pos);
+            if (qAbs(local.x()) <= layer.textRect.width() / 2.0
+                    && qAbs(local.y()) <= layer.textRect.height() / 2.0) {
+                setActiveLayer(i);
+                emit textLayerDoubleClicked(i);
+                event->accept();
+                return;
+            }
+        }
+    }
+    QGraphicsView::mouseDoubleClickEvent(event);
 }
 
 bool PaintWidget::isTransforming() const
@@ -2244,6 +2465,10 @@ bool PaintWidget::statesEqual(const DocState &a, const DocState &b)
                 || la.opacity != lb.opacity
                 || la.blendMode != lb.blendMode
                 || la.locked != lb.locked
+                || la.isText != lb.isText
+                || la.text != lb.text
+                || la.textRect != lb.textRect
+                || la.textRotation != lb.textRotation
                 || la.name != lb.name)
             return false;
     }

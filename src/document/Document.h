@@ -18,8 +18,11 @@
 #ifndef DOCUMENT_H
 #define DOCUMENT_H
 
+#include <QColor>
+#include <QFont>
 #include <QImage>
 #include <QPainter>
+#include <QRectF>
 #include <QString>
 #include <QVector>
 
@@ -33,7 +36,26 @@ struct Layer
     qreal opacity = 1.0;
     QPainter::CompositionMode blendMode = QPainter::CompositionMode_SourceOver;
     bool locked = false;
+    // Text layers keep their parameters so the text stays editable
+    // and movable/rotatable/scalable (free transform updates the
+    // rect/rotation/font size and re-renders instead of resampling
+    // baked pixels). `image` is always the rendered result, so
+    // compositing, export and thumbnails need no special case.
+    bool isText = false;
+    QString text;
+    QFont font;
+    QColor color = Qt::black;
+    bool textAntialias = true;
+    int textAlignment = Qt::AlignLeft; // Qt::AlignmentFlag
+    QRectF textRect;                   // unrotated box, canvas coords
+    qreal textRotation = 0.0;          // degrees, clockwise, about centre
 };
+
+// Size of `text` in `font` (multi-line aware), with a small padding so
+// glyphs are not clipped by the box edge when rendered.
+QSizeF measureText(const QString &text, const QFont &font);
+// Re-render a text layer's pixels from its parameters at canvas size.
+void renderTextLayer(Layer &layer, const QSize &canvasSize);
 
 // The document model behind a PaintWidget canvas: an ordered stack of
 // layers (index 0 = bottom) plus which one tools paint on.

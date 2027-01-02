@@ -3621,8 +3621,12 @@
         <translation>不透明度：</translation>
     </message>
     <message>
-        <source>Drag layers to reorder</source>
-        <translation>拖曳圖層排序</translation>
+        <source>Drag layers to reorder; double-click a text layer to edit it</source>
+        <translation>拖曳圖層排序；雙擊文字圖層可重新編輯</translation>
+    </message>
+    <message>
+        <source>Text layer — double-click to edit</source>
+        <translation>文字圖層，雙擊重新編輯</translation>
     </message>
     <message>
         <source>New</source>

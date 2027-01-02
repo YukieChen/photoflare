@@ -48,6 +48,10 @@ public:
     void refresh();
     void retranslateUi();
 
+signals:
+    // Double-click on a text layer row: re-edit its text.
+    void editTextLayerRequested(int index);
+
 protected:
     void changeEvent(QEvent *event) override;
 

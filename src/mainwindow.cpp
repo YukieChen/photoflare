@@ -247,6 +247,8 @@ void MainWindow::setupWorkspace()
 
     // Layer panel on the right; it follows the current canvas.
     m_layerPanel = new LayerPanel(this);
+    connect(m_layerPanel, &LayerPanel::editTextLayerRequested,
+            this, &MainWindow::onEditTextLayer);
     m_layerDock = new QDockWidget(tr("Layers"), this);
     QDockWidget *layerDock = m_layerDock;
     layerDock->setObjectName(QStringLiteral("dockWidget_layers"));
@@ -2016,34 +2018,46 @@ void MainWindow::onTextToolFinished()
 void MainWindow::on_actionText_triggered()
 {
     PaintWidget *widget = getCurrentPaintWidget();
-    if (widget)
-    {
-        textDialog dialog(this);
-        if(dialog.exec())
-        {
-            // Set the previous tool so we can revert back to it after text placement
-            m_previousToolSelected = m_toolSelected;
+    if (!widget || widget->isTransforming())
+        return;
+    textDialog dialog(this);
+    if (!dialog.exec())
+        return;
+    // Every Add Text is a NEW text layer above the active one, so
+    // several text groups stay independently movable/rotatable/
+    // scalable and re-editable. Free transform starts immediately
+    // for placement; Enter/OK confirms, Esc keeps the default spot.
+    widget->addTextLayer(dialog.text(), dialog.font(), dialog.color(),
+                         dialog.antialias(), dialog.position());
+    widget->startFreeTransform();
+}
 
-            clearToolpalette();
-            m_toolSelected = "text";
-            PaintWidget *widget = getCurrentPaintWidget();
-            if (widget)
-            {
-                widget->setPaintTool(TEXT_TOOL);
-                TEXT_TOOL->setText(dialog.text(), dialog.font(), dialog.color(), dialog.antialias(), dialog.position());
-            }
-        }
+void MainWindow::onEditTextLayer(int index)
+{
+    PaintWidget *widget = getCurrentPaintWidget();
+    if (!widget || widget->isTransforming())
+        return;
+    QString text, position;
+    QFont font;
+    QColor color;
+    bool antialias = true;
+    if (!widget->textLayerParams(index, &text, &font, &color,
+                                 &antialias, &position))
+        return;
+    textDialog dialog(this);
+    dialog.editText(text, font, color, antialias, position);
+    if (dialog.exec()) {
+        widget->updateTextLayer(index, dialog.text(), dialog.font(),
+                                dialog.color(), dialog.antialias(),
+                                dialog.position());
     }
 }
 
 void MainWindow::onEditText(const QString& text,const QFont& font, const QColor& color)
 {
-    textDialog dialog(this);
-    dialog.editText(text, font, color);
-    if(dialog.exec())
-    {
-        TEXT_TOOL->setText(dialog.text(), dialog.font(), dialog.color(), dialog.antialias(), dialog.position());
-    }
+    // Legacy TextTool signal path; Add Text now creates text layers
+    // (on_actionText_triggered / onEditTextLayer).
+    Q_UNUSED(text); Q_UNUSED(font); Q_UNUSED(color);
 }
 
 /*
@@ -4221,6 +4235,8 @@ void MainWindow::addPaintWidget(PaintWidget *widget)
         this->zoomCombo->setCurrentIndex(0);
     });
     connect(widget, &PaintWidget::selectionChanged, this, &MainWindow::onSelectionChanged);
+    connect(widget, &PaintWidget::textLayerDoubleClicked,
+            this, &MainWindow::onEditTextLayer);
     widget->showRulers(SETTINGS->value("showRulers", false).toBool());
     // Show the subwindow before auto-scaling: autoScale() fits to the
     // viewport size, which is still the default widget size until the

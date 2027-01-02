@@ -7,7 +7,7 @@
 
 namespace {
 const quint32 kMagic = 0x50464C31; // "PFL1"
-const quint32 kVersion = 1;
+const quint32 kVersion = 2; // v2 adds text-layer parameters; v1 loads
 const int kMaxLayers = 256;
 const int kMaxDimension = 65536;
 
@@ -46,7 +46,12 @@ bool ProjectFile::save(const Document &document, const QString &fileName,
         if (!pixels.save(&buffer, "PNG"))
             return fail(error, QStringLiteral("Could not encode a layer."));
         out << layer.name << layer.visible << layer.opacity
-            << qint32(layer.blendMode) << layer.locked << png;
+            << qint32(layer.blendMode) << layer.locked << png
+            << layer.isText;
+        if (layer.isText)
+            out << layer.text << layer.font << layer.color
+                << layer.textAntialias << qint32(layer.textAlignment)
+                << layer.textRect << layer.textRotation;
     }
     out << quint32(kMagic); // trailer: catches truncated writes
     file.flush();
@@ -68,7 +73,7 @@ bool ProjectFile::load(const QString &fileName, Document *document,
     qint32 layerCount = 0, activeIndex = 0;
     in >> magic >> version >> canvasSize >> layerCount >> activeIndex;
     if (in.status() != QDataStream::Ok || magic != kMagic
-            || version != kVersion || canvasSize.isEmpty()
+            || (version != 1 && version != kVersion) || canvasSize.isEmpty()
             || canvasSize.width() > kMaxDimension
             || canvasSize.height() > kMaxDimension
             || layerCount < 1 || layerCount > kMaxLayers)
@@ -91,6 +96,23 @@ bool ProjectFile::load(const QString &fileName, Document *document,
             return fail(error, QStringLiteral("Corrupt layer in .pfl file."));
         layer.image = layer.image.convertToFormat(
                     QImage::Format_ARGB32_Premultiplied);
+        if (version >= 2) {
+            in >> layer.isText;
+            if (in.status() != QDataStream::Ok)
+                return fail(error, QStringLiteral("Truncated .pfl project file."));
+            if (layer.isText) {
+                qint32 alignment = Qt::AlignLeft;
+                in >> layer.text >> layer.font >> layer.color
+                   >> layer.textAntialias >> alignment
+                   >> layer.textRect >> layer.textRotation;
+                if (in.status() != QDataStream::Ok)
+                    return fail(error, QStringLiteral("Truncated .pfl project file."));
+                layer.textAlignment = alignment;
+                // Pixels in the file are the rendered result; re-render
+                // anyway so parameters and pixels can never disagree.
+                renderTextLayer(layer, canvasSize);
+            }
+        }
         loaded.layers.append(layer);
     }
     quint32 trailer = 0;

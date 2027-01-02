@@ -159,6 +159,7 @@ private slots:
     void onSubWindowActivated(QMdiSubWindow*);
     void onEditText(const QString&,const QFont&, const QColor&);
     void onTextToolFinished();
+    void onEditTextLayer(int index);
     void onMultiWindowModeChanged(bool);
     void on_actionSwirl_triggered();
     void on_actionGrayScale_triggered();

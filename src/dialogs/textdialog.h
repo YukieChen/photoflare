@@ -37,7 +37,8 @@ public:
     QColor color() {return currentColor;}
     bool antialias() {return antialiasEnabled;}
     QString position() {return positionFont;}
-    void editText(const QString &text, const QFont &font, const QColor &color);
+    void editText(const QString &text, const QFont &font, const QColor &color,
+                  bool antialias = true, const QString &position = QStringLiteral("left"));
 
 private slots:
     void updateFont();

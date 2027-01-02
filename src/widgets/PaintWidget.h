@@ -98,6 +98,22 @@ public:
     // Paste as a new centred layer above the active one (scaled to fit
     // when larger than the canvas, so nothing is silently cropped).
     void pasteImageAsLayer(const QImage &image);
+    // Text layers: every Add Text creates a NEW layer above the active
+    // one, so ten text groups are ten layers that can each be moved,
+    // rotated and scaled (free transform) and re-edited.
+    bool layerIsText(int index) const;
+    void addTextLayer(const QString &text, const QFont &font,
+                      const QColor &color, bool antialias,
+                      const QString &position);
+    // Read/update a text layer's parameters (double-click re-edit).
+    // Update keeps the box centre and rotation, resizing the box to
+    // the new text; one undo step.
+    bool textLayerParams(int index, QString *text, QFont *font,
+                         QColor *color, bool *antialias,
+                         QString *position) const;
+    void updateTextLayer(int index, const QString &text,
+                         const QFont &font, const QColor &color,
+                         bool antialias, const QString &position);
     // Free transform of the active layer's non-transparent content:
     // drag handles / rotate / numeric dialog, bake on confirm only.
     bool startFreeTransform();
@@ -157,12 +173,15 @@ signals:
     // Layer stack, active layer, visibility, opacity or names changed
     // (including via undo/redo); the layer panel refreshes from this.
     void layersChanged();
+    // Double-click on a text layer (canvas): re-edit it.
+    void textLayerDoubleClicked(int index);
 
 protected:
     void wheelEvent(QWheelEvent *event);
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
     void drawForeground(QPainter *painter, const QRectF &rect) override;
     void leaveEvent(QEvent *event) override;
     void enterEvent(QEnterEvent *event) override;
