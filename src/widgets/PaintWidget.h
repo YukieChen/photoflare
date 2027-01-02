@@ -65,6 +65,15 @@ public:
     bool layerVisible(int index) const;
     qreal layerOpacity(int index) const;
     QImage layerThumbnail(int index, const QSize &size) const;
+    qint64 layerImageCacheKey(int index) const;
+    bool layerLocked(int index) const;
+    void setLayerLocked(int index, bool locked);
+    bool activeLayerLocked() const;
+    // Sample-all-layers: wand/bucket judge tolerance on the composite
+    // instead of the active layer (fill still lands on the active layer).
+    bool sampleAllLayers() const { return m_sampleAllLayers; }
+    void setSampleAllLayers(bool on) { m_sampleAllLayers = on; }
+    QImage samplingImage() const;
     void setActiveLayer(int index);
     void addLayer();
     void duplicateLayer();
@@ -163,6 +172,7 @@ protected:
 private:
     PaintWidgetPrivate *d;
     quint64 m_imageGeneration = 0;
+    bool m_sampleAllLayers = false;
     // Undo history as whole-document snapshots. QImage is copy-on-write,
     // so a snapshot only costs the layers that step actually changed.
     struct DocState {

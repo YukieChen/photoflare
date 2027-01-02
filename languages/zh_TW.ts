@@ -3704,6 +3704,22 @@
         <source>Exclusion</source>
         <translation>排除</translation>
     </message>
+    <message>
+        <source>Lock layer</source>
+        <translation>鎖定圖層</translation>
+    </message>
+    <message>
+        <source>Locked layers cannot be painted, filtered, transformed, merged or deleted</source>
+        <translation>鎖定的圖層不能繪製、套濾鏡、變形、合併或刪除</translation>
+    </message>
+    <message>
+        <source>Sample all layers</source>
+        <translation>取樣所有圖層</translation>
+    </message>
+    <message>
+        <source>Magic wand and paint bucket judge colour on the flattened image instead of the active layer</source>
+        <translation>魔術棒與油漆桶以合併後的影像判斷顏色，而不是作用圖層</translation>
+    </message>
 </context>
 <context>
     <name>PaintWidget</name>

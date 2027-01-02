@@ -3269,7 +3269,7 @@ void MainWindow::onSelectPrimaryColor(const QPoint& pos, int tolerance, bool col
 {
     PaintWidget *widget = getCurrentPaintWidget();
     if (widget) {
-        const QPolygon sel = FilterManager::instance()->selectArea(widget->image(), pos, tolerance, color);
+        const QPolygon sel = FilterManager::instance()->selectArea(widget->samplingImage(), pos, tolerance, color);
         MAGIC_WAND->setSelection(sel);
         // Keep the PointerTool copy in sync so crop/fill/stroke (including
         // its right-click menu) act on the wand selection, not a stale one.
@@ -3326,6 +3326,26 @@ void MainWindow::onFloodFillPrimaryColor(const QPoint& pos)
     const QPolygon sel = widget->selection();
     if (isOutsideSelection(sel, pos))
         return;
+    if (widget->sampleAllLayers()) {
+        // Judge the fill region on the composite, paint it into the
+        // active layer only.
+        const QPolygon region = FilterManager::instance()->selectArea(
+                    widget->samplingImage(), pos,
+                    PAINT_BUCKET->tolerance(), false);
+        if (region.isEmpty())
+            return;
+        QImage result = snapshot;
+        QPainter p(&result);
+        p.setCompositionMode(QPainter::CompositionMode_Source);
+        if (!sel.isEmpty())
+            p.setClipPath(PaintWidget::selectionClipPath(sel));
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawPolygon(region);
+        p.end();
+        widget->setImage(result);
+        return;
+    }
 
     QThread *thread = new QThread();
     FloodFillWorker *worker = new FloodFillWorker();
@@ -3386,6 +3406,26 @@ void MainWindow::onFloodFillSecondaryColor(const QPoint& pos)
     const QPolygon sel = widget->selection();
     if (isOutsideSelection(sel, pos))
         return;
+    if (widget->sampleAllLayers()) {
+        // Judge the fill region on the composite, paint it into the
+        // active layer only.
+        const QPolygon region = FilterManager::instance()->selectArea(
+                    widget->samplingImage(), pos,
+                    PAINT_BUCKET->tolerance(), false);
+        if (region.isEmpty())
+            return;
+        QImage result = snapshot;
+        QPainter p(&result);
+        p.setCompositionMode(QPainter::CompositionMode_Source);
+        if (!sel.isEmpty())
+            p.setClipPath(PaintWidget::selectionClipPath(sel));
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawPolygon(region);
+        p.end();
+        widget->setImage(result);
+        return;
+    }
 
     QThread *thread = new QThread();
     FloodFillWorker *worker = new FloodFillWorker();

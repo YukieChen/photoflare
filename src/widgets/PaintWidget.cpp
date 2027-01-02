@@ -39,6 +39,7 @@
 #include <QTransform>
 #include <QCursor>
 #include <QPixmap>
+#include <QSet>
 
 #include <Magick++.h>
 
@@ -858,6 +859,17 @@ public:
             hotspotVisible = false;
             updateImageCanvas();
         }
+        if (currentTool && document.activeLayer().locked) {
+            // Locked layer: only non-painting tools may act.
+            const QString toolClass =
+                    QString::fromLatin1(currentTool->metaObject()->className());
+            if (toolClass != QStringLiteral("MagicWandTool")
+                    && toolClass != QStringLiteral("PointerTool")
+                    && toolClass != QStringLiteral("ColorPickerTool")) {
+                event->accept();
+                return;
+            }
+        }
         if (currentTool)
         {
             // Set current image to the tool when we start painting.
@@ -1278,7 +1290,7 @@ void PaintWidget::setPaintTool(Tool *tool)
 
 void PaintWidget::setImage(const QImage &image)
 {
-    if (image.isNull())
+    if (image.isNull() || activeLayerLocked())
         return;
     const bool selectionCleared = d->setImage(image);
     updateRulers();
@@ -1457,6 +1469,38 @@ QImage PaintWidget::layerThumbnail(int index, const QSize &size) const
                 size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
 
+qint64 PaintWidget::layerImageCacheKey(int index) const
+{
+    return (index >= 0 && index < layerCount())
+            ? d->document.layers.at(index).image.cacheKey() : 0;
+}
+
+bool PaintWidget::layerLocked(int index) const
+{
+    return (index >= 0 && index < layerCount())
+            && d->document.layers.at(index).locked;
+}
+
+bool PaintWidget::activeLayerLocked() const
+{
+    return layerLocked(activeLayerIndex());
+}
+
+void PaintWidget::setLayerLocked(int index, bool locked)
+{
+    if (!isEnabled() || d->transforming || index < 0
+            || index >= layerCount()
+            || d->document.layers.at(index).locked == locked)
+        return;
+    d->document.layers[index].locked = locked;
+    commitLayerChange();
+}
+
+QImage PaintWidget::samplingImage() const
+{
+    return m_sampleAllLayers ? compositeImage() : image();
+}
+
 void PaintWidget::setActiveLayer(int index)
 {
     if (!isEnabled() || d->transforming || index < 0 || index >= layerCount()
@@ -1495,6 +1539,7 @@ void PaintWidget::duplicateLayer()
     if (!isEnabled() || d->transforming)
         return;
     Layer copy = d->document.activeLayer();
+    copy.locked = false; // a duplicate starts editable
     copy.name = tr("%1 copy").arg(copy.name);
     if (!d->selection.isEmpty()) {
         // Ctrl+Shift+J with a selection copies just the selected pixels
@@ -1517,7 +1562,8 @@ void PaintWidget::duplicateLayer()
 
 void PaintWidget::deleteLayer()
 {
-    if (!isEnabled() || d->transforming || layerCount() <= 1)
+    if (!isEnabled() || d->transforming || layerCount() <= 1
+            || activeLayerLocked())
         return;
     const int index = activeLayerIndex();
     d->document.layers.removeAt(index);
@@ -1581,7 +1627,7 @@ void PaintWidget::setLayerVisible(int index, bool visible)
 
 void PaintWidget::previewLayerOpacity(int index, qreal opacity)
 {
-    if (index < 0 || index >= layerCount())
+    if (index < 0 || index >= layerCount() || layerLocked(index))
         return;
     d->document.layers[index].opacity = qBound(0.0, opacity, 1.0);
     d->updateImageCanvas();
@@ -1618,7 +1664,7 @@ void PaintWidget::setLayerBlendMode(int index,
                                     QPainter::CompositionMode mode)
 {
     if (!isEnabled() || d->transforming || index < 0
-            || index >= layerCount()
+            || index >= layerCount() || layerLocked(index)
             || d->document.layers.at(index).blendMode == mode)
         return;
     d->document.layers[index].blendMode = mode;
@@ -1628,7 +1674,8 @@ void PaintWidget::setLayerBlendMode(int index,
 void PaintWidget::mergeLayerDown()
 {
     const int index = activeLayerIndex();
-    if (!isEnabled() || d->transforming || index <= 0)
+    if (!isEnabled() || d->transforming || index <= 0
+            || layerLocked(index) || layerLocked(index - 1))
         return;
     const Layer upper = d->document.layers.at(index);
     Layer &lower = d->document.layers[index - 1];
@@ -1662,6 +1709,9 @@ void PaintWidget::flattenVisibleLayers()
 {
     if (!isEnabled() || d->transforming || layerCount() <= 1)
         return;
+    for (const Layer &layer : d->document.layers)
+        if (layer.locked)
+            return; // flatten would destroy a locked layer
     Layer flat;
     flat.name = tr("Background");
     flat.image = d->document.composite().convertToFormat(
@@ -1703,6 +1753,8 @@ bool PaintWidget::isTransforming() const
 
 bool PaintWidget::startFreeTransform()
 {
+    if (activeLayerLocked())
+        return false;
     if (!isEnabled() || d->transforming)
         return d->transforming;
     if (!d->beginTransform())
@@ -2100,6 +2152,7 @@ bool PaintWidget::statesEqual(const DocState &a, const DocState &b)
                 || la.visible != lb.visible
                 || la.opacity != lb.opacity
                 || la.blendMode != lb.blendMode
+                || la.locked != lb.locked
                 || la.name != lb.name)
             return false;
     }
@@ -2120,6 +2173,29 @@ void PaintWidget::pushHistory()
     // history far over the new limit, and one removal per edit would
     // take as many edits to converge.
     while (historyIndex > historyLimit)
+    {
+        historyList.removeFirst();
+        historyIndex--;
+    }
+    // Memory cap: full-size layers make step count a poor proxy.
+    // Estimate unique pixel bytes (COW-shared images counted once via
+    // cacheKey) and drop the oldest snapshots past ~1 GiB, always
+    // keeping the current state and at least one undo step.
+    const qint64 kHistoryByteCap = qint64(1024) * 1024 * 1024;
+    auto historyBytes = [this]() {
+        QSet<qint64> seen;
+        qint64 total = 0;
+        for (const DocState &state : historyList)
+            for (const Layer &layer : state.layers) {
+                const qint64 key = layer.image.cacheKey();
+                if (!seen.contains(key)) {
+                    seen.insert(key);
+                    total += layer.image.sizeInBytes();
+                }
+            }
+        return total;
+    };
+    while (historyIndex > 1 && historyBytes() > kHistoryByteCap)
     {
         historyList.removeFirst();
         historyIndex--;

@@ -26,6 +26,9 @@ class QSlider;
 class QSpinBox;
 class QPushButton;
 class QComboBox;
+class QCheckBox;
+#include <QHash>
+#include <QIcon>
 
 // Layer panel dock content: stack list (top layer first), visibility,
 // thumbnails, rename, active-layer opacity and stack operations.
@@ -57,6 +60,11 @@ private:
     QComboBox *m_blendCombo;
     QPushButton *m_mergeButton;
     QPushButton *m_flattenButton;
+    QPushButton *m_lockButton;
+    QCheckBox *m_sampleAllCheck;
+    // Thumbnail cache keyed by layer image cacheKey: refresh() runs on
+    // every stroke, rescaling every layer each time is the waste.
+    QHash<qint64, QIcon> m_thumbCache;
     bool m_refreshing = false;
     bool m_suppressRefresh = false;
     void updateActiveControls();

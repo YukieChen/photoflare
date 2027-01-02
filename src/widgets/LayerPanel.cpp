@@ -18,6 +18,7 @@
 #include "LayerPanel.h"
 #include "PaintWidget.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -138,6 +139,29 @@ LayerPanel::LayerPanel(QWidget *parent)
         m_widget->flattenVisibleLayers();
     });
 
+    auto *lockRow = new QHBoxLayout();
+    m_lockButton = new QPushButton(tr("Lock layer"), this);
+    m_lockButton->setCheckable(true);
+    m_lockButton->setToolTip(
+                tr("Locked layers cannot be painted, filtered, "
+                   "transformed, merged or deleted"));
+    lockRow->addWidget(m_lockButton);
+    m_sampleAllCheck = new QCheckBox(tr("Sample all layers"), this);
+    m_sampleAllCheck->setToolTip(
+                tr("Magic wand and paint bucket judge colour on the "
+                   "flattened image instead of the active layer"));
+    lockRow->addWidget(m_sampleAllCheck);
+    layout->addLayout(lockRow);
+    connect(m_lockButton, &QPushButton::toggled, this, [this](bool on) {
+        if (m_refreshing || !m_widget)
+            return;
+        m_widget->setLayerLocked(m_widget->activeLayerIndex(), on);
+    });
+    connect(m_sampleAllCheck, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_widget)
+            m_widget->setSampleAllLayers(on);
+    });
+
     connect(m_list, &QListWidget::currentRowChanged, this, [this](int row) {
         if (m_refreshing || !m_widget || row < 0)
             return;
@@ -168,8 +192,14 @@ LayerPanel::LayerPanel(QWidget *parent)
         const bool visible = (item->checkState() == Qt::Checked);
         if (visible != m_widget->layerVisible(index))
             m_widget->setLayerVisible(index, visible);
-        else if (item->text() != m_widget->layerName(index))
-            m_widget->renameLayer(index, item->text());
+        else {
+            QString text = item->text();
+            const QString prefix = QStringLiteral("\U0001F512 ");
+            if (text.startsWith(prefix))
+                text = text.mid(prefix.size());
+            if (text != m_widget->layerName(index))
+                m_widget->renameLayer(index, text);
+        }
     });
 
     connect(m_opacitySlider, &QSlider::valueChanged, this, [this](int value) {
@@ -268,10 +298,24 @@ void LayerPanel::refresh()
             item->setData(Qt::UserRole, index);
             item->setCheckState(m_widget->layerVisible(index)
                                     ? Qt::Checked : Qt::Unchecked);
-            const QImage thumb = m_widget->layerThumbnail(
-                        index, QSize(kThumbnailSize, kThumbnailSize));
-            if (!thumb.isNull())
-                item->setIcon(QIcon(QPixmap::fromImage(thumb)));
+            if (m_widget->layerLocked(index))
+                item->setText(QStringLiteral("\U0001F512 ")
+                              + m_widget->layerName(index));
+            const qint64 key = m_widget->layerImageCacheKey(index);
+            auto cached = m_thumbCache.constFind(key);
+            if (cached != m_thumbCache.constEnd()) {
+                item->setIcon(cached.value());
+            } else {
+                const QImage thumb = m_widget->layerThumbnail(
+                            index, QSize(kThumbnailSize, kThumbnailSize));
+                if (!thumb.isNull()) {
+                    const QIcon icon(QPixmap::fromImage(thumb));
+                    if (m_thumbCache.size() > 512)
+                        m_thumbCache.clear();
+                    m_thumbCache.insert(key, icon);
+                    item->setIcon(icon);
+                }
+            }
         }
         m_list->setCurrentRow(layerIndexToRow(m_widget->activeLayerIndex()));
         const int opacity = qRound(
@@ -297,6 +341,19 @@ void LayerPanel::refresh()
     m_blendCombo->setEnabled(hasWidget);
     m_mergeButton->setEnabled(hasWidget && active > 0);
     m_flattenButton->setEnabled(count > 1);
+    m_lockButton->setEnabled(hasWidget);
+    m_sampleAllCheck->setEnabled(hasWidget);
+    if (hasWidget) {
+        m_lockButton->setChecked(m_widget->layerLocked(active));
+        m_sampleAllCheck->setChecked(m_widget->sampleAllLayers());
+        if (m_widget->layerLocked(active)) {
+            m_opacitySlider->setEnabled(false);
+            m_opacitySpin->setEnabled(false);
+            m_blendCombo->setEnabled(false);
+            m_deleteButton->setEnabled(false);
+            m_mergeButton->setEnabled(false);
+        }
+    }
     if (hasWidget && m_widget->isTransforming()) {
         // Free transform owns the active layer until confirmed/cancelled.
         m_list->setEnabled(false);
@@ -310,6 +367,7 @@ void LayerPanel::refresh()
         m_downButton->setEnabled(false);
         m_mergeButton->setEnabled(false);
         m_flattenButton->setEnabled(false);
+        m_lockButton->setEnabled(false);
     }
     m_refreshing = false;
 }
@@ -331,5 +389,7 @@ void LayerPanel::updateActiveControls()
     m_downButton->setEnabled(active > 0);
     m_mergeButton->setEnabled(active > 0);
     m_flattenButton->setEnabled(count > 1);
+    m_lockButton->setChecked(m_widget->layerLocked(active));
+    m_sampleAllCheck->setChecked(m_widget->sampleAllLayers());
     m_refreshing = false;
 }
