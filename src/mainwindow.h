@@ -23,6 +23,8 @@
 #include <QLabel>
 #include <QNetworkReply>
 #include <QHash>
+#include <QList>
+#include <QPair>
 #include <QSettings>
 #include <QTranslator>
 #include <functional>
@@ -48,6 +50,9 @@ class BlurSettingsWidget;
 class EraserSettingsWidget;
 class SmudgeSettingsWidget;
 class LayerPanel;
+class QDockWidget;
+class QMenu;
+class QAction;
 
 class QComboBox;
 class PaintWidget;
@@ -328,11 +333,19 @@ private:
     EraserSettingsWidget *m_eraserSettingsWidget;
     SmudgeSettingsWidget *m_smudgeSettingsWidget;
     LayerPanel *m_layerPanel = nullptr;
+    QDockWidget *m_layerDock = nullptr;
+    QMenu *m_layerMenu = nullptr;
+    QAction *m_layersViewAction = nullptr;
+    // Code-created Layer menu actions with their source strings, so a
+    // runtime language switch can rename them (retranslateUi only
+    // covers widgets from the .ui file).
+    QList<QPair<QAction *, const char *>> m_layerActions;
+    bool m_uiReady = false;
     QComboBox *zoomCombo;
     QImage origImage;
     TransparentDialog *transparentDialog;
     PrefsDialog *prefsDialog;
-    QLabel *batchLbl;
+    QLabel *batchLbl = nullptr;
     QLabel *imagesizeLbl;
     QLabel *selectionLbl;
 

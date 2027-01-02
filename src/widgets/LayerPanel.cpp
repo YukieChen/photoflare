@@ -19,6 +19,7 @@
 #include "PaintWidget.h"
 
 #include <QCheckBox>
+#include <QEvent>
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -34,6 +35,22 @@
 
 namespace {
 constexpr int kThumbnailSize = 40;
+// Blend-mode names in combo order, shared by construction and
+// retranslateUi() so a runtime language switch renames them too.
+const char *const kBlendModeNames[] = {
+    QT_TRANSLATE_NOOP("LayerPanel", "Normal"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Multiply"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Screen"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Overlay"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Darken"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Lighten"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Color Dodge"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Color Burn"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Hard Light"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Soft Light"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Difference"),
+    QT_TRANSLATE_NOOP("LayerPanel", "Exclusion"),
+};
 }
 
 LayerPanel::LayerPanel(QWidget *parent)
@@ -45,7 +62,8 @@ LayerPanel::LayerPanel(QWidget *parent)
 
     // Active-layer blend mode.
     auto *blendRow = new QHBoxLayout();
-    blendRow->addWidget(new QLabel(tr("Blend:"), this));
+    m_blendLabel = new QLabel(tr("Blend:"), this);
+    blendRow->addWidget(m_blendLabel);
     m_blendCombo = new QComboBox(this);
     const struct { const char *name; QPainter::CompositionMode mode; } modes[] = {
         {QT_TR_NOOP("Normal"), QPainter::CompositionMode_SourceOver},
@@ -78,7 +96,8 @@ LayerPanel::LayerPanel(QWidget *parent)
     // Active-layer opacity: drag previews live, release commits one
     // undo step (PaintWidget::commitLayerOpacity).
     auto *opacityRow = new QHBoxLayout();
-    opacityRow->addWidget(new QLabel(tr("Opacity:"), this));
+    m_opacityLabel = new QLabel(tr("Opacity:"), this);
+    opacityRow->addWidget(m_opacityLabel);
     m_opacitySlider = new QSlider(Qt::Horizontal, this);
     m_opacitySlider->setRange(0, 100);
     m_opacitySlider->setValue(100);
@@ -96,6 +115,9 @@ LayerPanel::LayerPanel(QWidget *parent)
     // Drag a row directly to reorder the stack (up/down buttons stay).
     m_list->setDragDropMode(QAbstractItemView::InternalMove);
     m_list->setDefaultDropAction(Qt::MoveAction);
+    // Reorder only: dropping ON a row must insert between rows, never
+    // overwrite the row under the cursor (see item flags in refresh()).
+    m_list->setDragDropOverwriteMode(false);
     m_list->setDragEnabled(true);
     m_list->setAcceptDrops(true);
     m_list->setDropIndicatorShown(true);
@@ -292,9 +314,14 @@ void LayerPanel::refresh()
     if (hasWidget) {
         for (int index = m_widget->layerCount() - 1; index >= 0; --index) {
             auto *item = new QListWidgetItem(m_widget->layerName(index), m_list);
-            item->setFlags(item->flags() | Qt::ItemIsUserCheckable
-                           | Qt::ItemIsEditable | Qt::ItemIsDragEnabled
-                           | Qt::ItemIsDropEnabled);
+            // No ItemIsDropEnabled: with it, dropping a layer onto
+            // another row replaces that row's text/data in the list
+            // (the covered layer vanishes from the panel and gets
+            // renamed to the dragged layer) instead of reordering.
+            // Without it the drop indicator only lands between rows.
+            item->setFlags((item->flags() | Qt::ItemIsUserCheckable
+                            | Qt::ItemIsEditable | Qt::ItemIsDragEnabled)
+                           & ~Qt::ItemIsDropEnabled);
             item->setData(Qt::UserRole, index);
             item->setCheckState(m_widget->layerVisible(index)
                                     ? Qt::Checked : Qt::Unchecked);
@@ -392,4 +419,36 @@ void LayerPanel::updateActiveControls()
     m_lockButton->setChecked(m_widget->layerLocked(active));
     m_sampleAllCheck->setChecked(m_widget->sampleAllLayers());
     m_refreshing = false;
+}
+
+void LayerPanel::retranslateUi()
+{
+    m_blendLabel->setText(tr("Blend:"));
+    m_opacityLabel->setText(tr("Opacity:"));
+    for (int i = 0; i < m_blendCombo->count()
+             && i < int(sizeof(kBlendModeNames) / sizeof(kBlendModeNames[0])); ++i)
+        m_blendCombo->setItemText(i, tr(kBlendModeNames[i]));
+    m_list->setToolTip(tr("Drag layers to reorder"));
+    m_addButton->setText(tr("New"));
+    m_duplicateButton->setText(tr("Duplicate"));
+    m_deleteButton->setText(tr("Delete"));
+    m_upButton->setToolTip(tr("Move layer up"));
+    m_downButton->setToolTip(tr("Move layer down"));
+    m_mergeButton->setText(tr("Merge Down"));
+    m_flattenButton->setText(tr("Flatten"));
+    m_lockButton->setText(tr("Lock layer"));
+    m_lockButton->setToolTip(
+                tr("Locked layers cannot be painted, filtered, "
+                   "transformed, merged or deleted"));
+    m_sampleAllCheck->setText(tr("Sample all layers"));
+    m_sampleAllCheck->setToolTip(
+                tr("Magic wand and paint bucket judge colour on the "
+                   "flattened image instead of the active layer"));
+}
+
+void LayerPanel::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::LanguageChange)
+        retranslateUi();
 }

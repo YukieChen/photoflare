@@ -165,7 +165,15 @@ MainWindow::MainWindow() :
     // a worker thread which can crash on multi-step filters like charcoal.
     FilterManager::instance();
 
+    // Translator first, before setupUi and before any code-created
+    // widget (Layer panel/menu, settings widgets): tr() strings are
+    // resolved when a widget is constructed, and retranslateUi only
+    // renames .ui widgets. Loading it at the end of setupWorkspace
+    // left every code-created control in English under zh_TW.
+    loadTranslator(SETTINGS->getUserLanguage());
+
     ui->setupUi(this);
+    m_uiReady = true;
 
     // Add Settings Widgets to the Dock
     addSettingsWidgets();
@@ -239,7 +247,8 @@ void MainWindow::setupWorkspace()
 
     // Layer panel on the right; it follows the current canvas.
     m_layerPanel = new LayerPanel(this);
-    auto *layerDock = new QDockWidget(tr("Layers"), this);
+    m_layerDock = new QDockWidget(tr("Layers"), this);
+    QDockWidget *layerDock = m_layerDock;
     layerDock->setObjectName(QStringLiteral("dockWidget_layers"));
     layerDock->setWidget(m_layerPanel);
     addDockWidget(Qt::RightDockWidgetArea, layerDock);
@@ -247,6 +256,7 @@ void MainWindow::setupWorkspace()
     // View > Layers reopens the panel after its close button is clicked.
     // toggleViewAction() is checkable and stays in sync with dock visibility.
     QAction *layersViewAction = layerDock->toggleViewAction();
+    m_layersViewAction = layersViewAction;
     layersViewAction->setText(tr("Layers"));
     ui->menuView->insertAction(ui->actionShow_grid, layersViewAction);
 
@@ -254,49 +264,55 @@ void MainWindow::setupWorkspace()
     // Image Properties, so Duplicate Layer takes Ctrl+Shift+J.
     // Layer sits next to Image (before Selection/Adjust), like other editors.
     QMenu *layerMenu = new QMenu(tr("Layer"), this);
+    m_layerMenu = layerMenu;
+    auto addLayerAction = [this, layerMenu](const char *source) {
+        QAction *action = layerMenu->addAction(tr(source));
+        m_layerActions.append({action, source});
+        return action;
+    };
     menuBar()->insertMenu(ui->menuSelection->menuAction(), layerMenu);
-    QAction *newLayerAction = layerMenu->addAction(tr("New Layer"));
+    QAction *newLayerAction = addLayerAction(QT_TR_NOOP("New Layer"));
     newLayerAction->setShortcut(QStringLiteral("Ctrl+Shift+N"));
     connect(newLayerAction, &QAction::triggered, this, [this]() {
         if (PaintWidget *w = getCurrentPaintWidget())
             w->addLayer();
     });
-    QAction *duplicateLayerAction = layerMenu->addAction(tr("Duplicate Layer"));
+    QAction *duplicateLayerAction = addLayerAction(QT_TR_NOOP("Duplicate Layer"));
     duplicateLayerAction->setShortcut(QStringLiteral("Ctrl+Shift+J"));
     connect(duplicateLayerAction, &QAction::triggered, this, [this]() {
         if (PaintWidget *w = getCurrentPaintWidget())
             w->duplicateLayer();
     });
-    QAction *deleteLayerAction = layerMenu->addAction(tr("Delete Layer"));
+    QAction *deleteLayerAction = addLayerAction(QT_TR_NOOP("Delete Layer"));
     connect(deleteLayerAction, &QAction::triggered, this, [this]() {
         if (PaintWidget *w = getCurrentPaintWidget())
             w->deleteLayer();
     });
     layerMenu->addSeparator();
-    QAction *raiseLayerAction = layerMenu->addAction(tr("Move Layer Up"));
+    QAction *raiseLayerAction = addLayerAction(QT_TR_NOOP("Move Layer Up"));
     connect(raiseLayerAction, &QAction::triggered, this, [this]() {
         if (PaintWidget *w = getCurrentPaintWidget())
             w->moveLayerUp();
     });
-    QAction *lowerLayerAction = layerMenu->addAction(tr("Move Layer Down"));
+    QAction *lowerLayerAction = addLayerAction(QT_TR_NOOP("Move Layer Down"));
     connect(lowerLayerAction, &QAction::triggered, this, [this]() {
         if (PaintWidget *w = getCurrentPaintWidget())
             w->moveLayerDown();
     });
     layerMenu->addSeparator();
-    QAction *transformAction = layerMenu->addAction(tr("Free Transform"));
+    QAction *transformAction = addLayerAction(QT_TR_NOOP("Free Transform"));
     transformAction->setShortcut(QStringLiteral("Ctrl+T"));
     connect(transformAction, &QAction::triggered, this, [this]() {
         if (PaintWidget *w = getCurrentPaintWidget())
             w->startFreeTransform();
     });
-    QAction *mergeDownAction = layerMenu->addAction(tr("Merge Down"));
+    QAction *mergeDownAction = addLayerAction(QT_TR_NOOP("Merge Down"));
     mergeDownAction->setShortcut(QStringLiteral("Ctrl+E"));
     connect(mergeDownAction, &QAction::triggered, this, [this]() {
         if (PaintWidget *w = getCurrentPaintWidget())
             w->mergeLayerDown();
     });
-    QAction *flattenAction = layerMenu->addAction(tr("Flatten Visible Layers"));
+    QAction *flattenAction = addLayerAction(QT_TR_NOOP("Flatten Visible Layers"));
     connect(flattenAction, &QAction::triggered, this, [this]() {
         PaintWidget *w = getCurrentPaintWidget();
         if (!w)
@@ -343,8 +359,7 @@ void MainWindow::setupWorkspace()
     // (overridden in restoreGeometryState if a saved tool exists)
     on_toolButtonPointer_clicked();
 
-    // Load the translator now that the window is constructed
-    loadTranslator(SETTINGS->getUserLanguage());
+    // Translator was loaded in the constructor, before setupUi.
 }
 
 void MainWindow::addZoomCombo()
@@ -2929,9 +2944,21 @@ void MainWindow::onDockLayoutChanged()
 void MainWindow::changeEvent(QEvent *e)
 {
     QMainWindow::changeEvent(e);
-    if (e->type() == QEvent::LanguageChange) {
+    if (e->type() == QEvent::LanguageChange && m_uiReady) {
         ui->retranslateUi(this);
-        batchLbl->setText(tr("Ready"));
+        if (batchLbl)
+            batchLbl->setText(tr("Ready"));
+        // Code-created UI is not covered by retranslateUi.
+        if (m_layerDock)
+            m_layerDock->setWindowTitle(tr("Layers"));
+        if (m_layersViewAction)
+            m_layersViewAction->setText(tr("Layers"));
+        if (m_layerMenu)
+            m_layerMenu->setTitle(tr("Layer"));
+        for (const auto &entry : m_layerActions)
+            entry.first->setText(tr(entry.second));
+        if (m_layerPanel)
+            m_layerPanel->retranslateUi();
     }
 }
 

@@ -342,7 +342,7 @@
     <message>
         <location filename="../src/mainwindow.ui" line="294"/>
         <source>Flatten</source>
-        <translation type="unfinished"></translation>
+        <translation>合併全部</translation>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="300"/>
@@ -1337,7 +1337,7 @@
         <location filename="../src/mainwindow.cpp" line="2844"/>
         <location filename="../src/mainwindow.cpp" line="2885"/>
         <source>Ready</source>
-        <translation type="unfinished"></translation>
+        <translation>就緒</translation>
     </message>
     <message>
         <location filename="../src/mainwindow.cpp" line="432"/>

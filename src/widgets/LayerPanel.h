@@ -27,6 +27,8 @@ class QSpinBox;
 class QPushButton;
 class QComboBox;
 class QCheckBox;
+class QLabel;
+class QEvent;
 #include <QHash>
 #include <QIcon>
 
@@ -43,12 +45,18 @@ public:
     // Point the panel at a canvas (nullptr when no image is open).
     void setPaintWidget(PaintWidget *widget);
     void refresh();
+    void retranslateUi();
+
+protected:
+    void changeEvent(QEvent *event) override;
 
 private:
     int rowToLayerIndex(int row) const;
     int layerIndexToRow(int index) const;
 
     PaintWidget *m_widget = nullptr;
+    QLabel *m_blendLabel;
+    QLabel *m_opacityLabel;
     QListWidget *m_list;
     QSlider *m_opacitySlider;
     QSpinBox *m_opacitySpin;

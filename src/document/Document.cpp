@@ -17,10 +17,14 @@
 
 #include "Document.h"
 
+#include <QCoreApplication>
+
 Document::Document(const QImage &image)
 {
     Layer layer;
-    layer.name = QStringLiteral("Background");
+    // Same context as PaintWidget::flattenVisibleLayers so the
+    // existing translation applies; not a hard-coded English name.
+    layer.name = QCoreApplication::translate("PaintWidget", "Background");
     layer.image = image;
     layers.append(layer);
 }
