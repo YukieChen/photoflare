@@ -179,6 +179,12 @@ public:
     // callback drawing the control box/handles on top.
     const QImage *m_transformPreview = nullptr;
     int m_transformLayer = -1;
+    // Zoomed-out display cache (single opaque layer): the whole canvas
+    // pre-scaled once per (image version, zoom), so scrolling blits a
+    // small image instead of resampling the full photo every frame.
+    mutable QImage m_scaledCache;
+    mutable qint64 m_scaledCacheKey = 0;
+    mutable qreal  m_scaledCacheScale = 0;
     std::function<void(QPainter &)> drawTransformFn;
 
     QRectF boundingRect() const override
@@ -203,7 +209,26 @@ public:
             // any overlay) straight to the screen. The old code copied
             // the exposed rect into a temporary tile first, doubling the
             // pixel traffic on every repaint -- the common case.
-            painter->drawImage(exposed, m_document->layers.first().image, exposed);
+            const QImage &src = m_document->layers.first().image;
+            const qreal viewScale = painter->transform().m11();
+            if (viewScale > 0 && viewScale < 0.99) {
+                if (m_scaledCacheKey != src.cacheKey()
+                        || qAbs(m_scaledCacheScale - viewScale) > 0.001) {
+                    m_scaledCache = src.scaled(
+                        qMax(1, qRound(src.width() * viewScale)),
+                        qMax(1, qRound(src.height() * viewScale)),
+                        Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    m_scaledCacheKey = src.cacheKey();
+                    m_scaledCacheScale = viewScale;
+                }
+                const QRectF srcRect(exposed.x() * viewScale,
+                                     exposed.y() * viewScale,
+                                     exposed.width() * viewScale,
+                                     exposed.height() * viewScale);
+                painter->drawImage(QRectF(exposed), m_scaledCache, srcRect);
+            } else {
+                painter->drawImage(exposed, src, exposed);
+            }
             if (m_hasOverlay && !m_overlay.isNull()) {
                 painter->save();
                 painter->setCompositionMode(m_overlayMode);
@@ -277,7 +302,13 @@ public:
         if (img.hasAlphaChannel()) {
             // Convert to RGB32 if no pixel is actually transparent so that
             // format-based checks (e.g. eraser transparency) behave correctly.
-            const QImage argb = img.convertToFormat(QImage::Format_ARGB32);
+            // 32-bit layouts share the QRgb scanline layout; scanning
+            // them directly avoids a full-image convert + allocation
+            // on every open (the common PNG/JPEG cases).
+            const QImage argb = (img.format() == QImage::Format_ARGB32
+                    || img.format() == QImage::Format_ARGB32_Premultiplied
+                    || img.format() == QImage::Format_RGB32)
+                    ? img : img.convertToFormat(QImage::Format_ARGB32);
             bool actuallyTransparent = false;
             for (int y = 0; y < argb.height() && !actuallyTransparent; ++y) {
                 const QRgb *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
@@ -1172,7 +1203,10 @@ PaintWidget::PaintWidget(const QString &imagePath, QWidget *parent)
 
     // Read and store EXIF data from the original file so it can be preserved on save.
     try {
-        Magick::Image gmImage(imagePath.toStdString());
+        // ping() reads the header/profiles only; constructing from the
+        // path decoded every pixel again just to fetch EXIF.
+        Magick::Image gmImage;
+        gmImage.ping(imagePath.toStdString());
         Magick::Blob exifProfile = gmImage.profile("EXIF");
         if (exifProfile.length() > 0) {
             d->exifBlob = QByteArray(static_cast<const char *>(exifProfile.data()),

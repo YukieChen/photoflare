@@ -27,6 +27,7 @@
 #include <QApplication>
 #include <Magick++.h>
 #include <QBuffer>
+#include <QImageWriter>
 #include <QPainter>
 #include <QGraphicsScene>
 #include <QGraphicsPixmapItem>
@@ -113,8 +114,12 @@ QImage restoreAlpha(const QImage &original, const QImage &filtered)
     if (original.isNull() || original.size() != filtered.size())
         return canonicalFormat(filtered);
 
-    QImage result = filtered.convertToFormat(QImage::Format_ARGB32);
-    const QImage orig = original.convertToFormat(QImage::Format_ARGB32);
+    QImage result = filtered.format() == QImage::Format_ARGB32
+            ? filtered : filtered.convertToFormat(QImage::Format_ARGB32);
+    const QImage orig = (original.format() == QImage::Format_ARGB32
+            || original.format() == QImage::Format_ARGB32_Premultiplied
+            || original.format() == QImage::Format_RGB32)
+            ? original : original.convertToFormat(QImage::Format_ARGB32);
     for (int y = 0; y < result.height(); ++y) {
         QRgb *line = reinterpret_cast<QRgb *>(result.scanLine(y));
         const QRgb *origLine = reinterpret_cast<const QRgb *>(orig.constScanLine(y));
@@ -257,7 +262,12 @@ public:
         stripped.convertToColorSpace(QColorSpace(QColorSpace::SRgb));
         stripped.setColorSpace(QColorSpace());
 
-        if (!stripped.save(&buffer, "PNG"))
+        // Stored PNG: this buffer is a same-process transfer to
+        // GraphicsMagick, not a file. Default compression made every
+        // GM filter pay a full PNG encode of the whole image.
+        QImageWriter writer(&buffer, "PNG");
+        writer.setCompression(0);
+        if (!writer.write(stripped))
             return nullptr;
 
         Magick::Blob blob(byteArray.data(), byteArray.length());
@@ -270,6 +280,9 @@ public:
             return QImage();
 
         Magick::Blob blob;
+        // Same transfer in reverse: stored PNG, no compression work.
+        image->magick("PNG");
+        image->defineValue("png", "compression-level", "0");
         image->write(&blob);
 
         QByteArray arr((char *)blob.data(), blob.length());

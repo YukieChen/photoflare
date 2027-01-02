@@ -26,6 +26,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QSettings>
+#include <QImageReader>
 
 #include "batchdialog.h"
 #include "ui_batchdialog.h"
@@ -695,9 +696,16 @@ void batchDialog::addItemToFileListWidget(QString filePath)
     itm->setSizeHint(QSize(64,70));
     // Load the image and set it as the icon for the list item,
     // scaling it to fit within a 64x64 pixel area while maintaining the aspect ratio
-    QImage img(filePath);
+    // Ask the decoder for a thumbnail-sized image instead of decoding
+    // the full photo and scaling it down (JPEG decoders can do this
+    // at a fraction of the cost).
+    QImageReader reader(filePath);
+    const QSize full = reader.size();
+    if (full.isValid())
+        reader.setScaledSize(full.scaled(64, 64, Qt::KeepAspectRatio));
+    const QImage img = reader.read();
     if (!img.isNull()) {
-        itm->setIcon(QIcon(QPixmap::fromImage(img.scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation))));
+        itm->setIcon(QIcon(QPixmap::fromImage(img)));
     }
     ui->listWidget->addItem(itm);
 }

@@ -42,6 +42,7 @@
 #include <QDesktopServices>
 #include <QTimer>
 #include <QImageReader>
+#include <QImageWriter>
 #include <QInputDialog>
 #include <QSysInfo>
 #include <QProcess>
@@ -1002,8 +1003,11 @@ QString MainWindow::prepareFile(const QString& fileName)
     QImageReader reader(fileName);
     reader.setDecideFormatFromContent(true); // Autodetect file type without depending on extension
 
+    // canRead() validates the header only. reader.read() here decoded the
+    // whole image just to check it, and createPaintWidget() then decoded
+    // it a second time -- opening a large photo paid the decode twice.
     if(!fileTypeSupported(reader.supportedImageFormats(),reader.format())
-            || reader.read().isNull())
+            || !reader.canRead())
     {
         newFileName = "";
         showError(tr("Please open a valid image file"));
@@ -1350,7 +1354,12 @@ bool MainWindow::saveImage(const QString &fileName, int quality)
             buffer.open(QIODevice::WriteOnly);
             QImage stripped = widget->compositeImage();
             stripped.setColorSpace(QColorSpace());
-            if (!stripped.save(&buffer, "PNG"))
+            // Intermediate transfer only: stored (uncompressed) PNG.
+            // Default PNG compression on a full-size photo costs far
+            // more time than the JPEG encode that follows it.
+            QImageWriter writer(&buffer, "PNG");
+            writer.setCompression(0);
+            if (!writer.write(stripped))
                 return false;
 
             Magick::Blob pngBlob(pngBuf.constData(), static_cast<size_t>(pngBuf.size()));
