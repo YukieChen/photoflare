@@ -29,6 +29,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QVBoxLayout>
+#include <QAbstractItemModel>
 
 namespace {
 constexpr int kThumbnailSize = 40;
@@ -91,6 +92,13 @@ LayerPanel::LayerPanel(QWidget *parent)
     m_list = new QListWidget(this);
     m_list->setIconSize(QSize(kThumbnailSize, kThumbnailSize));
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
+    // Drag a row directly to reorder the stack (up/down buttons stay).
+    m_list->setDragDropMode(QAbstractItemView::InternalMove);
+    m_list->setDefaultDropAction(Qt::MoveAction);
+    m_list->setDragEnabled(true);
+    m_list->setAcceptDrops(true);
+    m_list->setDropIndicatorShown(true);
+    m_list->setToolTip(tr("Drag layers to reorder"));
     layout->addWidget(m_list);
 
     auto *buttonRow = new QHBoxLayout();
@@ -133,7 +141,25 @@ LayerPanel::LayerPanel(QWidget *parent)
     connect(m_list, &QListWidget::currentRowChanged, this, [this](int row) {
         if (m_refreshing || !m_widget || row < 0)
             return;
+        // Suppress the full refresh setActiveLayer would trigger: it
+        // rebuilds the list and would destroy the item under the mouse,
+        // making drag-to-reorder impossible to start.
+        m_suppressRefresh = true;
         m_widget->setActiveLayer(rowToLayerIndex(row));
+        m_suppressRefresh = false;
+        updateActiveControls();
+    });
+    connect(m_list->model(), &QAbstractItemModel::rowsMoved, this,
+            [this]() {
+        if (m_refreshing || !m_widget)
+            return;
+        // Rows are top-layer-first and carry their document index;
+        // hand PaintWidget the new bottom-to-top order (one undo step).
+        QList<int> orderBottomToTop;
+        for (int row = m_list->count() - 1; row >= 0; --row)
+            orderBottomToTop.append(
+                        m_list->item(row)->data(Qt::UserRole).toInt());
+        m_widget->reorderLayers(orderBottomToTop);
     });
     connect(m_list, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
         if (m_refreshing || !m_widget)
@@ -227,6 +253,8 @@ void LayerPanel::setPaintWidget(PaintWidget *widget)
 
 void LayerPanel::refresh()
 {
+    if (m_suppressRefresh)
+        return;
     m_refreshing = true;
     m_list->clear();
 
@@ -235,7 +263,9 @@ void LayerPanel::refresh()
         for (int index = m_widget->layerCount() - 1; index >= 0; --index) {
             auto *item = new QListWidgetItem(m_widget->layerName(index), m_list);
             item->setFlags(item->flags() | Qt::ItemIsUserCheckable
-                           | Qt::ItemIsEditable);
+                           | Qt::ItemIsEditable | Qt::ItemIsDragEnabled
+                           | Qt::ItemIsDropEnabled);
+            item->setData(Qt::UserRole, index);
             item->setCheckState(m_widget->layerVisible(index)
                                     ? Qt::Checked : Qt::Unchecked);
             const QImage thumb = m_widget->layerThumbnail(
@@ -281,5 +311,25 @@ void LayerPanel::refresh()
         m_mergeButton->setEnabled(false);
         m_flattenButton->setEnabled(false);
     }
+    m_refreshing = false;
+}
+
+void LayerPanel::updateActiveControls()
+{
+    if (!m_widget)
+        return;
+    m_refreshing = true;
+    const int active = m_widget->activeLayerIndex();
+    const int count = m_widget->layerCount();
+    const int opacity = qRound(m_widget->layerOpacity(active) * 100.0);
+    m_opacitySlider->setValue(opacity);
+    m_opacitySpin->setValue(opacity);
+    m_blendCombo->setCurrentIndex(qMax(0, m_blendCombo->findData(
+                int(m_widget->layerBlendMode(active)))));
+    m_deleteButton->setEnabled(count > 1);
+    m_upButton->setEnabled(active < count - 1);
+    m_downButton->setEnabled(active > 0);
+    m_mergeButton->setEnabled(active > 0);
+    m_flattenButton->setEnabled(count > 1);
     m_refreshing = false;
 }

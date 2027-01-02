@@ -71,6 +71,8 @@ public:
     void deleteLayer();
     void moveLayerUp();
     void moveLayerDown();
+    // Drag-and-drop reorder: permutation of layer indices, bottom first.
+    void reorderLayers(const QList<int> &orderBottomToTop);
     void setLayerVisible(int index, bool visible);
     // Live preview while dragging the opacity slider: no undo step.
     void previewLayerOpacity(int index, qreal opacity);

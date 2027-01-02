@@ -37,10 +37,13 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QTransform>
+#include <QCursor>
+#include <QPixmap>
 
 #include <Magick++.h>
 
 #include <functional>
+#include <algorithm>
 
 #include <QGraphicsItem>
 #include <QStyleOptionGraphicsItem>
@@ -179,7 +182,8 @@ public:
 
     QRectF boundingRect() const override
     {
-        return m_document ? QRectF(QPoint(0, 0), m_document->canvasSize()) : QRectF();
+        return m_document ? QRectF(QPoint(0, 0), m_document->canvasSize())
+                              .adjusted(-256, -256, 256, 256) : QRectF();
     }
 
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *) override
@@ -575,6 +579,38 @@ public:
         return transformMatrix().map(local[handle]);
     }
 
+    // Rotate handles sit outside the four corners, along the diagonal,
+    // so users can see rotation is draggable (corner = scale).
+    QPointF transformRotateHandlePos(int corner) const
+    {
+        const QPointF c = transformHandlePos(corner * 2);
+        QPointF dir = c - transformCenter;
+        const qreal len = qSqrt(dir.x() * dir.x() + dir.y() * dir.y());
+        if (len > 0)
+            dir /= len;
+        return c + dir * (26.0 / qMax(0.05f, scale));
+    }
+
+    static QCursor rotateCursor()
+    {
+        static QCursor cursor = []() {
+            QPixmap pix(32, 32);
+            pix.fill(Qt::transparent);
+            QPainter painter(&pix);
+            painter.setRenderHint(QPainter::Antialiasing);
+            QPen pen(Qt::black, 2.5);
+            painter.setPen(pen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawArc(QRectF(6, 6, 20, 20), 40 * 16, 280 * 16);
+            painter.setBrush(Qt::black);
+            const QPointF tip(24.5, 8.5);
+            painter.drawPolygon(QPolygonF({tip, QPointF(18, 7),
+                                           QPointF(23, 14)}));
+            return QCursor(pix, 16, 16);
+        }();
+        return cursor;
+    }
+
     void updateTransformPreview()
     {
         transformPreview = QImage(document.canvasSize(),
@@ -706,6 +742,26 @@ public:
             const QPointF c = transformHandlePos(h);
             painter.drawRect(QRectF(c.x() - tol / 2, c.y() - tol / 2, tol, tol));
         }
+        // Circular-arrow rotate symbols outside each corner, joined to
+        // the corner by a short stem.
+        const qreal r = 9.0 / qMax(0.05f, scale);
+        for (int corner = 0; corner < 4; ++corner) {
+            const QPointF c = transformRotateHandlePos(corner);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawLine(transformHandlePos(corner * 2), c);
+            painter.setBrush(Qt::white);
+            painter.drawEllipse(c, r, r);
+            painter.setBrush(Qt::NoBrush);
+            const QRectF arc(c.x() - r * 0.55, c.y() - r * 0.55,
+                             r * 1.1, r * 1.1);
+            painter.drawArc(arc, 40 * 16, 280 * 16);
+            painter.setBrush(pen.color());
+            const QPointF tip = c + QPointF(r * 0.42, -r * 0.42);
+            painter.drawPolygon(QPolygonF(
+                {tip, tip + QPointF(-r * 0.55, -r * 0.05),
+                 tip + QPointF(-r * 0.08, r * 0.55)}));
+            painter.setBrush(Qt::white);
+        }
     }
 
     // Returns true when the event was consumed by the transform.
@@ -717,6 +773,16 @@ public:
         transformStartCenter = transformCenter;
         transformStartSize = transformSize;
         transformStartAngle = transformAngle;
+        for (int corner = 0; corner < 4; ++corner) {
+            if (QLineF(pos, transformRotateHandlePos(corner)).length()
+                    <= tol * 1.4) {
+                transformDragMode = 9;
+                transformStartPointerAngle = qRadiansToDegrees(
+                            qAtan2(pos.y() - transformCenter.y(),
+                                   pos.x() - transformCenter.x()));
+                return true;
+            }
+        }
         for (int h = 0; h < 8; ++h) {
             if (QLineF(pos, transformHandlePos(h)).length() <= tol) {
                 transformDragMode = h;
@@ -810,8 +876,57 @@ public:
     void mouseMoveEvent(QGraphicsSceneMouseEvent *event)
     {
         if (transforming) {
-            if (event->buttons() & Qt::LeftButton)
+            if (event->buttons() & Qt::LeftButton) {
                 transformMouseMove(event);
+                if (transformDragMode == 9)
+                    q->viewport()->setCursor(rotateCursor());
+                else if (transformDragMode == 8)
+                    q->viewport()->setCursor(Qt::ClosedHandCursor);
+            } else {
+                const QPointF pos = event->scenePos();
+                const qreal tol = 10.0 / qMax(0.05f, scale);
+                Qt::CursorShape shape = Qt::ArrowCursor;
+                bool rotate = false;
+                for (int corner = 0; corner < 4 && !rotate; ++corner)
+                    rotate = QLineF(pos, transformRotateHandlePos(corner))
+                                 .length() <= tol * 1.4;
+                if (rotate) {
+                    q->viewport()->setCursor(rotateCursor());
+                    event->accept();
+                    return;
+                }
+                int hoverHandle = -1;
+                for (int h = 0; h < 8; ++h)
+                    if (QLineF(pos, transformHandlePos(h)).length() <= tol)
+                        hoverHandle = h;
+                if (hoverHandle >= 0) {
+                    // Pick the resize cursor nearest the handle direction
+                    // in screen space (accounts for box rotation).
+                    const QPointF d = transformHandlePos(hoverHandle)
+                            - transformCenter;
+                    qreal deg = qRadiansToDegrees(qAtan2(d.y(), d.x()));
+                    if (deg < 0) deg += 180.0;
+                    if (deg < 22.5 || deg >= 157.5)
+                        shape = Qt::SizeHorCursor;
+                    else if (deg < 67.5)
+                        shape = Qt::SizeFDiagCursor;
+                    else if (deg < 112.5)
+                        shape = Qt::SizeVerCursor;
+                    else
+                        shape = Qt::SizeBDiagCursor;
+                } else {
+                    const QPointF local = transformMatrix().inverted().map(pos);
+                    shape = (qAbs(local.x()) <= transformSize.width() / 2.0
+                             && qAbs(local.y()) <= transformSize.height() / 2.0)
+                            ? Qt::SizeAllCursor : Qt::ArrowCursor;
+                    if (shape == Qt::ArrowCursor) {
+                        q->viewport()->setCursor(rotateCursor());
+                        event->accept();
+                        return;
+                    }
+                }
+                q->viewport()->setCursor(shape);
+            }
             event->accept();
             return;
         }
@@ -1427,6 +1542,31 @@ void PaintWidget::moveLayerDown()
         return;
     d->document.layers.swapItemsAt(index, index - 1);
     d->document.setActiveIndex(index - 1);
+    commitLayerChange();
+}
+
+void PaintWidget::reorderLayers(const QList<int> &orderBottomToTop)
+{
+    const int count = layerCount();
+    if (!isEnabled() || d->transforming
+            || orderBottomToTop.size() != count)
+        return;
+    QList<int> sorted = orderBottomToTop;
+    std::sort(sorted.begin(), sorted.end());
+    for (int i = 0; i < count; ++i)
+        if (sorted.at(i) != i)
+            return; // not a permutation: refuse rather than lose a layer
+    bool unchanged = true;
+    for (int i = 0; i < count; ++i)
+        unchanged = unchanged && (orderBottomToTop.at(i) == i);
+    if (unchanged)
+        return;
+    const int oldActive = activeLayerIndex();
+    QVector<Layer> reordered;
+    for (int index : orderBottomToTop)
+        reordered.append(d->document.layers.at(index));
+    d->document.layers = reordered;
+    d->document.setActiveIndex(orderBottomToTop.indexOf(oldActive));
     commitLayerChange();
 }
 

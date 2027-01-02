@@ -58,6 +58,8 @@ private:
     QPushButton *m_mergeButton;
     QPushButton *m_flattenButton;
     bool m_refreshing = false;
+    bool m_suppressRefresh = false;
+    void updateActiveControls();
 };
 
 #endif // LAYERPANEL_H
