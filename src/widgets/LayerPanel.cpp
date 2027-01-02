@@ -18,7 +18,9 @@
 #include "LayerPanel.h"
 #include "PaintWidget.h"
 
+#include <QComboBox>
 #include <QHBoxLayout>
+#include <QMessageBox>
 #include <QIcon>
 #include <QLabel>
 #include <QListWidget>
@@ -38,6 +40,38 @@ LayerPanel::LayerPanel(QWidget *parent)
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
+
+    // Active-layer blend mode.
+    auto *blendRow = new QHBoxLayout();
+    blendRow->addWidget(new QLabel(tr("Blend:"), this));
+    m_blendCombo = new QComboBox(this);
+    const struct { const char *name; QPainter::CompositionMode mode; } modes[] = {
+        {"Normal", QPainter::CompositionMode_SourceOver},
+        {"Multiply", QPainter::CompositionMode_Multiply},
+        {"Screen", QPainter::CompositionMode_Screen},
+        {"Overlay", QPainter::CompositionMode_Overlay},
+        {"Darken", QPainter::CompositionMode_Darken},
+        {"Lighten", QPainter::CompositionMode_Lighten},
+        {"Color Dodge", QPainter::CompositionMode_ColorDodge},
+        {"Color Burn", QPainter::CompositionMode_ColorBurn},
+        {"Hard Light", QPainter::CompositionMode_HardLight},
+        {"Soft Light", QPainter::CompositionMode_SoftLight},
+        {"Difference", QPainter::CompositionMode_Difference},
+        {"Exclusion", QPainter::CompositionMode_Exclusion},
+    };
+    for (const auto &entry : modes)
+        m_blendCombo->addItem(tr(entry.name), int(entry.mode));
+    blendRow->addWidget(m_blendCombo);
+    layout->addLayout(blendRow);
+    connect(m_blendCombo, &QComboBox::currentIndexChanged, this,
+            [this](int index) {
+        if (m_refreshing || !m_widget || index < 0)
+            return;
+        m_widget->setLayerBlendMode(
+                    m_widget->activeLayerIndex(),
+                    QPainter::CompositionMode(
+                        m_blendCombo->itemData(index).toInt()));
+    });
 
     // Active-layer opacity: drag previews live, release commits one
     // undo step (PaintWidget::commitLayerOpacity).
@@ -73,6 +107,28 @@ LayerPanel::LayerPanel(QWidget *parent)
     buttonRow->addWidget(m_upButton);
     buttonRow->addWidget(m_downButton);
     layout->addLayout(buttonRow);
+
+    auto *mergeRow = new QHBoxLayout();
+    m_mergeButton = new QPushButton(tr("Merge Down"), this);
+    m_flattenButton = new QPushButton(tr("Flatten"), this);
+    mergeRow->addWidget(m_mergeButton);
+    mergeRow->addWidget(m_flattenButton);
+    layout->addLayout(mergeRow);
+    connect(m_mergeButton, &QPushButton::clicked, this, [this]() {
+        if (m_widget)
+            m_widget->mergeLayerDown();
+    });
+    connect(m_flattenButton, &QPushButton::clicked, this, [this]() {
+        if (!m_widget)
+            return;
+        if (m_widget->hasHiddenLayers()
+                && QMessageBox::question(
+                    this, tr("Flatten"),
+                    tr("Hidden layers will be discarded. Continue?"))
+                    != QMessageBox::Yes)
+            return;
+        m_widget->flattenVisibleLayers();
+    });
 
     connect(m_list, &QListWidget::currentRowChanged, this, [this](int row) {
         if (m_refreshing || !m_widget || row < 0)
@@ -192,6 +248,10 @@ void LayerPanel::refresh()
                     m_widget->layerOpacity(m_widget->activeLayerIndex()) * 100.0);
         m_opacitySlider->setValue(opacity);
         m_opacitySpin->setValue(opacity);
+        const int blendIndex = m_blendCombo->findData(
+                    int(m_widget->layerBlendMode(
+                            m_widget->activeLayerIndex())));
+        m_blendCombo->setCurrentIndex(qMax(0, blendIndex));
     }
 
     const int count = hasWidget ? m_widget->layerCount() : 0;
@@ -204,5 +264,22 @@ void LayerPanel::refresh()
     m_deleteButton->setEnabled(count > 1);
     m_upButton->setEnabled(hasWidget && active < count - 1);
     m_downButton->setEnabled(hasWidget && active > 0);
+    m_blendCombo->setEnabled(hasWidget);
+    m_mergeButton->setEnabled(hasWidget && active > 0);
+    m_flattenButton->setEnabled(count > 1);
+    if (hasWidget && m_widget->isTransforming()) {
+        // Free transform owns the active layer until confirmed/cancelled.
+        m_list->setEnabled(false);
+        m_opacitySlider->setEnabled(false);
+        m_opacitySpin->setEnabled(false);
+        m_blendCombo->setEnabled(false);
+        m_addButton->setEnabled(false);
+        m_duplicateButton->setEnabled(false);
+        m_deleteButton->setEnabled(false);
+        m_upButton->setEnabled(false);
+        m_downButton->setEnabled(false);
+        m_mergeButton->setEnabled(false);
+        m_flattenButton->setEnabled(false);
+    }
     m_refreshing = false;
 }

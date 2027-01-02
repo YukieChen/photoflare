@@ -62,6 +62,11 @@ public:
     // Composite of just `region` (clipped to the canvas), for canvas
     // repaints that only expose part of the image.
     QImage compositeRegion(const QRect &region) const;
+    // As above, but layer `replaceIndex` is drawn from `replacement`
+    // (full canvas size) instead of its own pixels. Used for the free
+    // transform preview, which must not modify the layer until confirmed.
+    QImage compositeRegion(const QRect &region, int replaceIndex,
+                           const QImage &replacement) const;
     // True when the composite is exactly the single layer's pixels, so
     // callers can skip compositing (and the checkerboard) entirely.
     bool isSingleOpaqueLayer() const;

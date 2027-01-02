@@ -32,6 +32,11 @@
 #include <QFileInfo>
 #include <QTimer>
 #include <QtMath>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QTransform>
 
 #include <Magick++.h>
 
@@ -166,6 +171,11 @@ public:
     // Runs before drawing so a repaint that beats the update timer can't show
     // paint outside the selection.
     std::function<void()> beforePaintFn;
+    // Free-transform preview: replacement pixels for one layer plus a
+    // callback drawing the control box/handles on top.
+    const QImage *m_transformPreview = nullptr;
+    int m_transformLayer = -1;
+    std::function<void(QPainter &)> drawTransformFn;
 
     QRectF boundingRect() const override
     {
@@ -181,7 +191,7 @@ public:
         const QRect exposed = option->exposedRect.toAlignedRect().intersected(canvasRect);
         if (exposed.isEmpty()) return;
 
-        const bool opaque = m_document->isSingleOpaqueLayer();
+        const bool opaque = m_document->isSingleOpaqueLayer() && m_transformLayer < 0;
 
         if (opaque && !m_hasOverlay && (!m_selectionVisible || !m_selection || m_selection->isEmpty())) {
             // Fastest path: single opaque layer, no overlay, no selection.
@@ -203,7 +213,10 @@ public:
             p.setCompositionMode(QPainter::CompositionMode_Source);
             p.fillRect(tile.rect(), brush);
             p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-            p.drawImage(QPoint(0, 0), m_document->compositeRegion(exposed));
+            p.drawImage(QPoint(0, 0), (m_transformLayer >= 0 && m_transformPreview)
+                        ? m_document->compositeRegion(exposed, m_transformLayer,
+                                                      *m_transformPreview)
+                        : m_document->compositeRegion(exposed));
         }
 
         if (m_hasOverlay && !m_overlay.isNull()) {
@@ -219,6 +232,8 @@ public:
         if (m_selectionVisible && m_selection && !m_selection->isEmpty() && drawSelectionFn) {
             drawSelectionFn(*painter);
         }
+        if (m_transformLayer >= 0 && drawTransformFn)
+            drawTransformFn(*painter);
     }
 };
 
@@ -274,6 +289,7 @@ public:
         canvas->m_selectionVisible = this->isSelectionVisible;
         canvas->drawSelectionFn = [this](QPainter &painter){ drawSelection(painter); };
         canvas->beforePaintFn = [this](){ applySelectionMask(); };
+        canvas->drawTransformFn = [this](QPainter &painter){ drawTransform(painter); };
         addItem(canvas);
 
         q->setStyleSheet("background-color: rgb(160, 160, 160);");
@@ -513,8 +529,265 @@ public:
         selectionConnection = {};
     }
 
+
+    // ---- Free transform (stage 2) ----
+    // Preview only until confirmed: the layer's pixels are untouched,
+    // the canvas composites transformPreview in its place. Confirm
+    // bakes the preview as the new layer image (one resample, one undo
+    // step); cancel simply drops the preview.
+    bool transforming = false;
+    int transformLayer = -1;
+    QImage transformContent;      // cropped non-transparent content
+    QImage transformPreview;      // full-canvas preview pixels
+    QPointF transformCenter;
+    QSizeF transformSize;
+    qreal transformAngle = 0.0;   // degrees, clockwise
+    int transformDragMode = -1;   // -1 none, 0..7 handle, 8 move, 9 rotate
+    QPointF transformDragStart;
+    QPointF transformStartCenter;
+    QSizeF transformStartSize;
+    qreal transformStartAngle = 0.0;
+    qreal transformStartPointerAngle = 0.0;
+    QDialog *transformDialog = nullptr;
+    QDoubleSpinBox *transformXSpin = nullptr;
+    QDoubleSpinBox *transformYSpin = nullptr;
+    QDoubleSpinBox *transformWSpin = nullptr;
+    QDoubleSpinBox *transformHSpin = nullptr;
+    QDoubleSpinBox *transformAngleSpin = nullptr;
+    bool transformSyncing = false;
+
+    QTransform transformMatrix() const
+    {
+        QTransform t;
+        t.translate(transformCenter.x(), transformCenter.y());
+        t.rotate(transformAngle);
+        return t;
+    }
+
+    QPointF transformHandlePos(int handle) const
+    {
+        const qreal hw = transformSize.width() / 2.0;
+        const qreal hh = transformSize.height() / 2.0;
+        const QPointF local[8] = {
+            {-hw, -hh}, {0, -hh}, {hw, -hh}, {hw, 0},
+            {hw, hh}, {0, hh}, {-hw, hh}, {-hw, 0}
+        };
+        return transformMatrix().map(local[handle]);
+    }
+
+    void updateTransformPreview()
+    {
+        transformPreview = QImage(document.canvasSize(),
+                                  QImage::Format_ARGB32_Premultiplied);
+        transformPreview.fill(Qt::transparent);
+        // Pre-shrink in halves for large reductions so the final
+        // bilinear pass does not alias (mipmap-style).
+        QImage content = transformContent;
+        while (content.width() > transformSize.width() * 2
+               && content.height() > transformSize.height() * 2
+               && content.width() > 2 && content.height() > 2) {
+            content = content.scaled(content.width() / 2, content.height() / 2,
+                                     Qt::IgnoreAspectRatio,
+                                     Qt::SmoothTransformation);
+        }
+        QPainter painter(&transformPreview);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.setTransform(transformMatrix());
+        painter.drawImage(QRectF(-transformSize.width() / 2.0,
+                                 -transformSize.height() / 2.0,
+                                 transformSize.width(),
+                                 transformSize.height()),
+                          content);
+        painter.end();
+        canvas->m_transformPreview = &transformPreview;
+        canvas->m_transformLayer = transformLayer;
+        canvas->update();
+        syncTransformDialog();
+    }
+
+    void syncTransformDialog()
+    {
+        if (!transformDialog || transformSyncing)
+            return;
+        transformSyncing = true;
+        transformXSpin->setValue(transformCenter.x() - transformSize.width() / 2.0);
+        transformYSpin->setValue(transformCenter.y() - transformSize.height() / 2.0);
+        transformWSpin->setValue(transformSize.width());
+        transformHSpin->setValue(transformSize.height());
+        transformAngleSpin->setValue(transformAngle);
+        transformSyncing = false;
+    }
+
+    void applyTransformDialogValues()
+    {
+        if (!transforming || transformSyncing)
+            return;
+        transformSize = QSizeF(qMax(1.0, transformWSpin->value()),
+                               qMax(1.0, transformHSpin->value()));
+        transformCenter = QPointF(transformXSpin->value() + transformSize.width() / 2.0,
+                                  transformYSpin->value() + transformSize.height() / 2.0);
+        transformAngle = transformAngleSpin->value();
+        updateTransformPreview();
+    }
+
+    bool beginTransform()
+    {
+        if (transforming)
+            return true;
+        const QImage image = document.activeImage().convertToFormat(
+                    QImage::Format_ARGB32_Premultiplied);
+        // Bounding box of non-transparent content.
+        int minX = image.width(), minY = image.height(), maxX = -1, maxY = -1;
+        for (int y = 0; y < image.height(); ++y) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(
+                        image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x) {
+                if (qAlpha(line[x]) > 0) {
+                    minX = qMin(minX, x); maxX = qMax(maxX, x);
+                    minY = qMin(minY, y); maxY = qMax(maxY, y);
+                }
+            }
+        }
+        if (maxX < 0)
+            return false; // fully transparent layer: nothing to transform
+        const QRect bbox(minX, minY, maxX - minX + 1, maxY - minY + 1);
+        transformContent = image.copy(bbox);
+        transformCenter = QRectF(bbox).center();
+        transformSize = QSizeF(bbox.size());
+        transformAngle = 0.0;
+        transformLayer = document.activeIndex();
+        transforming = true;
+        transformDragMode = -1;
+        updateTransformPreview();
+        return true;
+    }
+
+    void endTransform(bool bake)
+    {
+        if (!transforming)
+            return;
+        if (bake && transformLayer >= 0
+                && transformLayer < document.layerCount())
+            document.layers[transformLayer].image = transformPreview;
+        transforming = false;
+        transformLayer = -1;
+        transformDragMode = -1;
+        transformContent = QImage();
+        transformPreview = QImage();
+        canvas->m_transformPreview = nullptr;
+        canvas->m_transformLayer = -1;
+        if (transformDialog) {
+            transformDialog->close();
+            transformDialog->deleteLater();
+            transformDialog = nullptr;
+        }
+        canvas->update();
+    }
+
+    void drawTransform(QPainter &painter)
+    {
+        if (!transforming)
+            return;
+        const qreal tol = 8.0 / qMax(0.05f, scale);
+        QPolygonF box;
+        for (int h : {0, 2, 4, 6})
+            box << transformHandlePos(h);
+        const QRectF canvasRect(QPointF(0, 0), document.canvasSize());
+        bool outside = false;
+        for (const QPointF &pt : box)
+            outside = outside || !canvasRect.contains(pt);
+        QPen pen(outside ? Qt::red : QColor(0, 120, 215),
+                 qMax(1.0, 1.5 / qMax(0.05f, scale)));
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPolygon(box);
+        painter.setBrush(Qt::white);
+        for (int h = 0; h < 8; ++h) {
+            const QPointF c = transformHandlePos(h);
+            painter.drawRect(QRectF(c.x() - tol / 2, c.y() - tol / 2, tol, tol));
+        }
+    }
+
+    // Returns true when the event was consumed by the transform.
+    bool transformMousePress(QGraphicsSceneMouseEvent *event)
+    {
+        const QPointF pos = event->scenePos();
+        const qreal tol = 10.0 / qMax(0.05f, scale);
+        transformDragStart = pos;
+        transformStartCenter = transformCenter;
+        transformStartSize = transformSize;
+        transformStartAngle = transformAngle;
+        for (int h = 0; h < 8; ++h) {
+            if (QLineF(pos, transformHandlePos(h)).length() <= tol) {
+                transformDragMode = h;
+                return true;
+            }
+        }
+        // Inside the (rotated) box: move. Outside: rotate.
+        const QPointF local = transformMatrix().inverted().map(pos);
+        if (qAbs(local.x()) <= transformSize.width() / 2.0
+                && qAbs(local.y()) <= transformSize.height() / 2.0) {
+            transformDragMode = 8;
+        } else {
+            transformDragMode = 9;
+            transformStartPointerAngle = qRadiansToDegrees(
+                        qAtan2(pos.y() - transformCenter.y(),
+                               pos.x() - transformCenter.x()));
+        }
+        return true;
+    }
+
+    bool transformMouseMove(QGraphicsSceneMouseEvent *event)
+    {
+        if (transformDragMode < 0)
+            return true;
+        const QPointF pos = event->scenePos();
+        if (transformDragMode == 8) {
+            transformCenter = transformStartCenter + (pos - transformDragStart);
+        } else if (transformDragMode == 9) {
+            const qreal pointer = qRadiansToDegrees(
+                        qAtan2(pos.y() - transformCenter.y(),
+                               pos.x() - transformCenter.x()));
+            qreal angle = transformStartAngle
+                    + (pointer - transformStartPointerAngle);
+            if (event->modifiers() & Qt::ShiftModifier)
+                angle = qRound(angle / 15.0) * 15.0;
+            transformAngle = angle;
+        } else {
+            // Scale about the centre, in the box's unrotated frame.
+            const QPointF local = transformMatrix().inverted().map(pos);
+            const int h = transformDragMode;
+            qreal w = transformStartSize.width();
+            qreal hh = transformStartSize.height();
+            if (h == 0 || h == 2 || h == 4 || h == 6 || h == 3 || h == 7)
+                w = qMax(1.0, qAbs(local.x()) * 2.0);
+            if (h == 0 || h == 2 || h == 4 || h == 6 || h == 1 || h == 5)
+                hh = qMax(1.0, qAbs(local.y()) * 2.0);
+            const bool corner = (h % 2 == 0);
+            const bool lockAspect = !(event->modifiers() & Qt::AltModifier);
+            if (corner && lockAspect
+                    && transformStartSize.width() > 0
+                    && transformStartSize.height() > 0) {
+                const qreal ratio = transformStartSize.width()
+                        / transformStartSize.height();
+                if (w / ratio > hh)
+                    hh = w / ratio;
+                else
+                    w = hh * ratio;
+            }
+            transformSize = QSizeF(w, hh);
+        }
+        updateTransformPreview();
+        return true;
+    }
+
     void mousePressEvent(QGraphicsSceneMouseEvent *event)
     {
+        if (transforming) {
+            transformMousePress(event);
+            event->accept();
+            return;
+        }
         if (hotspotVisible) {
             hotspotVisible = false;
             updateImageCanvas();
@@ -536,6 +809,12 @@ public:
 
     void mouseMoveEvent(QGraphicsSceneMouseEvent *event)
     {
+        if (transforming) {
+            if (event->buttons() & Qt::LeftButton)
+                transformMouseMove(event);
+            event->accept();
+            return;
+        }
         if (currentTool)
         {
             const QPoint pos = scenePosToPixel(event->scenePos());
@@ -550,6 +829,11 @@ public:
 
     void mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
     {
+        if (transforming) {
+            transformDragMode = -1;
+            event->accept();
+            return;
+        }
         if (currentTool)
         {
             currentTool->onMouseRelease(scenePosToPixel(event->scenePos()));
@@ -577,6 +861,15 @@ public:
 
     void keyPressEvent(QKeyEvent * keyEvent)
     {
+        if (transforming) {
+            if (keyEvent->key() == Qt::Key_Return
+                    || keyEvent->key() == Qt::Key_Enter)
+                q->confirmFreeTransform();
+            else if (keyEvent->key() == Qt::Key_Escape)
+                q->cancelFreeTransform();
+            keyEvent->accept();
+            return;
+        }
         if (currentTool)
             currentTool->onKeyPressed(keyEvent);
     }
@@ -1051,7 +1344,7 @@ QImage PaintWidget::layerThumbnail(int index, const QSize &size) const
 
 void PaintWidget::setActiveLayer(int index)
 {
-    if (!isEnabled() || index < 0 || index >= layerCount()
+    if (!isEnabled() || d->transforming || index < 0 || index >= layerCount()
             || index == activeLayerIndex())
         return;
     d->document.setActiveIndex(index);
@@ -1069,7 +1362,7 @@ void PaintWidget::setActiveLayer(int index)
 
 void PaintWidget::addLayer()
 {
-    if (!isEnabled())
+    if (!isEnabled() || d->transforming)
         return;
     Layer layer;
     layer.name = tr("Layer %1").arg(layerCount() + 1);
@@ -1084,10 +1377,23 @@ void PaintWidget::addLayer()
 
 void PaintWidget::duplicateLayer()
 {
-    if (!isEnabled())
+    if (!isEnabled() || d->transforming)
         return;
     Layer copy = d->document.activeLayer();
     copy.name = tr("%1 copy").arg(copy.name);
+    if (!d->selection.isEmpty()) {
+        // Ctrl+Shift+J with a selection copies just the selected pixels
+        // of the active layer to the new layer (Photoshop behaviour).
+        QImage masked(d->document.canvasSize(),
+                      QImage::Format_ARGB32_Premultiplied);
+        masked.fill(Qt::transparent);
+        QPainter painter(&masked);
+        painter.setClipPath(selectionClipPath(d->selection));
+        painter.drawImage(0, 0, copy.image);
+        painter.end();
+        copy.image = masked;
+        copy.name = tr("Layer %1").arg(layerCount() + 1);
+    }
     const int insertAt = activeLayerIndex() + 1;
     d->document.layers.insert(insertAt, copy);
     d->document.setActiveIndex(insertAt);
@@ -1096,7 +1402,7 @@ void PaintWidget::duplicateLayer()
 
 void PaintWidget::deleteLayer()
 {
-    if (!isEnabled() || layerCount() <= 1)
+    if (!isEnabled() || d->transforming || layerCount() <= 1)
         return;
     const int index = activeLayerIndex();
     d->document.layers.removeAt(index);
@@ -1107,7 +1413,7 @@ void PaintWidget::deleteLayer()
 void PaintWidget::moveLayerUp()
 {
     const int index = activeLayerIndex();
-    if (!isEnabled() || index >= layerCount() - 1)
+    if (!isEnabled() || d->transforming || index >= layerCount() - 1)
         return;
     d->document.layers.swapItemsAt(index, index + 1);
     d->document.setActiveIndex(index + 1);
@@ -1117,7 +1423,7 @@ void PaintWidget::moveLayerUp()
 void PaintWidget::moveLayerDown()
 {
     const int index = activeLayerIndex();
-    if (!isEnabled() || index <= 0)
+    if (!isEnabled() || d->transforming || index <= 0)
         return;
     d->document.layers.swapItemsAt(index, index - 1);
     d->document.setActiveIndex(index - 1);
@@ -1126,7 +1432,7 @@ void PaintWidget::moveLayerDown()
 
 void PaintWidget::setLayerVisible(int index, bool visible)
 {
-    if (!isEnabled() || index < 0 || index >= layerCount()
+    if (!isEnabled() || d->transforming || index < 0 || index >= layerCount()
             || d->document.layers.at(index).visible == visible)
         return;
     d->document.layers[index].visible = visible;
@@ -1152,12 +1458,193 @@ void PaintWidget::commitLayerOpacity()
 
 void PaintWidget::renameLayer(int index, const QString &name)
 {
-    if (!isEnabled() || index < 0 || index >= layerCount()
+    if (!isEnabled() || d->transforming || index < 0 || index >= layerCount()
             || name.trimmed().isEmpty()
             || d->document.layers.at(index).name == name)
         return;
     d->document.layers[index].name = name;
     commitLayerChange();
+}
+
+
+QPainter::CompositionMode PaintWidget::layerBlendMode(int index) const
+{
+    return (index >= 0 && index < layerCount())
+            ? d->document.layers.at(index).blendMode
+            : QPainter::CompositionMode_SourceOver;
+}
+
+void PaintWidget::setLayerBlendMode(int index,
+                                    QPainter::CompositionMode mode)
+{
+    if (!isEnabled() || d->transforming || index < 0
+            || index >= layerCount()
+            || d->document.layers.at(index).blendMode == mode)
+        return;
+    d->document.layers[index].blendMode = mode;
+    commitLayerChange();
+}
+
+void PaintWidget::mergeLayerDown()
+{
+    const int index = activeLayerIndex();
+    if (!isEnabled() || d->transforming || index <= 0)
+        return;
+    const Layer upper = d->document.layers.at(index);
+    Layer &lower = d->document.layers[index - 1];
+    QImage merged = lower.image.convertToFormat(
+                QImage::Format_ARGB32_Premultiplied);
+    if (upper.visible && upper.opacity > 0.0) {
+        QPainter painter(&merged);
+        painter.setOpacity(upper.opacity);
+        painter.setCompositionMode(upper.blendMode);
+        painter.drawImage(0, 0, upper.image);
+        painter.end();
+    }
+    lower.image = merged;
+    lower.visible = true;
+    lower.opacity = 1.0;
+    lower.blendMode = QPainter::CompositionMode_SourceOver;
+    d->document.layers.removeAt(index);
+    d->document.setActiveIndex(index - 1);
+    commitLayerChange();
+}
+
+bool PaintWidget::hasHiddenLayers() const
+{
+    for (const Layer &layer : d->document.layers)
+        if (!layer.visible)
+            return true;
+    return false;
+}
+
+void PaintWidget::flattenVisibleLayers()
+{
+    if (!isEnabled() || d->transforming || layerCount() <= 1)
+        return;
+    Layer flat;
+    flat.name = tr("Background");
+    flat.image = d->document.composite().convertToFormat(
+                QImage::Format_ARGB32_Premultiplied);
+    d->document.layers = QVector<Layer>{flat};
+    d->document.setActiveIndex(0);
+    commitLayerChange();
+}
+
+void PaintWidget::pasteImageAsLayer(const QImage &image)
+{
+    if (!isEnabled() || d->transforming || image.isNull())
+        return;
+    const QSize canvas = d->document.canvasSize();
+    QImage content = image.convertToFormat(
+                QImage::Format_ARGB32_Premultiplied);
+    if (content.width() > canvas.width()
+            || content.height() > canvas.height())
+        content = content.scaled(canvas, Qt::KeepAspectRatio,
+                                 Qt::SmoothTransformation);
+    Layer layer;
+    layer.name = tr("Pasted Layer");
+    layer.image = QImage(canvas, QImage::Format_ARGB32_Premultiplied);
+    layer.image.fill(Qt::transparent);
+    QPainter painter(&layer.image);
+    painter.drawImage((canvas.width() - content.width()) / 2,
+                      (canvas.height() - content.height()) / 2, content);
+    painter.end();
+    const int insertAt = activeLayerIndex() + 1;
+    d->document.layers.insert(insertAt, layer);
+    d->document.setActiveIndex(insertAt);
+    commitLayerChange();
+}
+
+bool PaintWidget::isTransforming() const
+{
+    return d->transforming;
+}
+
+bool PaintWidget::startFreeTransform()
+{
+    if (!isEnabled() || d->transforming)
+        return d->transforming;
+    if (!d->beginTransform())
+        return false;
+    // Numeric entry for precise placement; dragging updates the fields.
+    auto *dialog = new QDialog(this);
+    dialog->setWindowTitle(tr("Free Transform"));
+    dialog->setModal(false);
+    auto *form = new QFormLayout(dialog);
+    auto makeSpin = [dialog](double min, double max, const QString &suffix) {
+        auto *spin = new QDoubleSpinBox(dialog);
+        spin->setRange(min, max);
+        spin->setDecimals(1);
+        spin->setSuffix(suffix);
+        return spin;
+    };
+    d->transformXSpin = makeSpin(-100000, 100000, QStringLiteral(" px"));
+    d->transformYSpin = makeSpin(-100000, 100000, QStringLiteral(" px"));
+    d->transformWSpin = makeSpin(1, 100000, QStringLiteral(" px"));
+    d->transformHSpin = makeSpin(1, 100000, QStringLiteral(" px"));
+    d->transformAngleSpin = makeSpin(-360, 360, QStringLiteral(" °"));
+    form->addRow(tr("X:"), d->transformXSpin);
+    form->addRow(tr("Y:"), d->transformYSpin);
+    form->addRow(tr("Width:"), d->transformWSpin);
+    form->addRow(tr("Height:"), d->transformHSpin);
+    form->addRow(tr("Angle:"), d->transformAngleSpin);
+    auto *buttons = new QDialogButtonBox(
+                QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted,
+            this, &PaintWidget::confirmFreeTransform);
+    connect(buttons, &QDialogButtonBox::rejected,
+            this, &PaintWidget::cancelFreeTransform);
+    for (QDoubleSpinBox *spin : {d->transformXSpin, d->transformYSpin,
+                                 d->transformWSpin, d->transformHSpin,
+                                 d->transformAngleSpin})
+        connect(spin, &QDoubleSpinBox::valueChanged, this,
+                [this](double) { d->applyTransformDialogValues(); });
+    d->transformDialog = dialog;
+    d->syncTransformDialog();
+    dialog->show();
+    setFocus();
+    emit layersChanged(); // panel disables itself while transforming
+    return true;
+}
+
+void PaintWidget::confirmFreeTransform()
+{
+    if (!d->transforming)
+        return;
+    d->endTransform(true);
+    commitLayerChange();
+}
+
+void PaintWidget::cancelFreeTransform()
+{
+    if (!d->transforming)
+        return;
+    d->endTransform(false);
+    d->updateImageCanvas();
+    emit layersChanged();
+}
+
+Document PaintWidget::document() const
+{
+    return d->document;
+}
+
+void PaintWidget::setDocument(const Document &document)
+{
+    if (document.layers.isEmpty())
+        return;
+    d->resetPendingUpdates();
+    d->document = document;
+    d->canvas->m_document = &d->document;
+    d->selection.clear();
+    setSceneRect(QRect(QPoint(0, 0), document.canvasSize()));
+    if (d->currentTool)
+        d->currentTool->setPaintDevice(&d->document.activeImage());
+    d->updateImageCanvas();
+    updateRulers();
+    emit layersChanged();
 }
 
 void PaintWidget::onCursorChanged(QCursor cursor)

@@ -90,6 +90,7 @@
 #include "qpainterpath.h"
 #include "widgets/PaintWidget.h"
 #include "widgets/LayerPanel.h"
+#include "document/ProjectFile.h"
 #include "dialogs/NewDialog.h"
 #include "dialogs/aboutdialog.h"
 #include "dialogs/textdialog.h"
@@ -272,6 +273,32 @@ void MainWindow::setupWorkspace()
     connect(lowerLayerAction, &QAction::triggered, this, [this]() {
         if (PaintWidget *w = getCurrentPaintWidget())
             w->moveLayerDown();
+    });
+    layerMenu->addSeparator();
+    QAction *transformAction = layerMenu->addAction(tr("Free Transform"));
+    transformAction->setShortcut(QStringLiteral("Ctrl+T"));
+    connect(transformAction, &QAction::triggered, this, [this]() {
+        if (PaintWidget *w = getCurrentPaintWidget())
+            w->startFreeTransform();
+    });
+    QAction *mergeDownAction = layerMenu->addAction(tr("Merge Down"));
+    mergeDownAction->setShortcut(QStringLiteral("Ctrl+E"));
+    connect(mergeDownAction, &QAction::triggered, this, [this]() {
+        if (PaintWidget *w = getCurrentPaintWidget())
+            w->mergeLayerDown();
+    });
+    QAction *flattenAction = layerMenu->addAction(tr("Flatten Visible Layers"));
+    connect(flattenAction, &QAction::triggered, this, [this]() {
+        PaintWidget *w = getCurrentPaintWidget();
+        if (!w)
+            return;
+        if (w->hasHiddenLayers()
+                && QMessageBox::question(
+                    this, tr("Flatten"),
+                    tr("Hidden layers will be discarded. Continue?"))
+                    != QMessageBox::Yes)
+            return;
+        w->flattenVisibleLayers();
     });
 
     // Center colorBox in tool palette.
@@ -852,7 +879,8 @@ void MainWindow::on_actionOpen_triggered()
 {
     const QString filters =
         tr("Image Files") +
-        "(*.png *.PNG *.jpg *.jpeg *.JPG *.JPEG *.heic *.HEIC *.heif *.HEIF *.hif *.HIF *.gif *.GIF *.tif *.tiff *.TIF *.TIFF *.bmp *.BMP *.ico *.ICO *.pbm *.PBM *.pgm *.PGM *.ppm *.PPM *.webp);;"
+        "(*.pfl *.PFL *.png *.PNG *.jpg *.jpeg *.JPG *.JPEG *.heic *.HEIC *.heif *.HEIF *.hif *.HIF *.gif *.GIF *.tif *.tiff *.TIF *.TIFF *.bmp *.BMP *.ico *.ICO *.pbm *.PBM *.pgm *.PGM *.ppm *.PPM *.webp);;"
+        "Photoflare Project(*.pfl *.PFL);;"
         "PNG(*.png *.PNG);;"
         "JPEG(*.jpg *.jpeg *.JPG *.JPEG);;"
         "HEIC(*.heic *.HEIC *.heif *.HEIF *.hif *.HIF);;"
@@ -981,6 +1009,26 @@ void MainWindow::openFile(const QString& fileName)
     {
         showError(tr("Image does not exist at this file path"));
     }
+    else if (ProjectFile::isProjectFile(fileName))
+    {
+        Document document;
+        QString error;
+        if (!ProjectFile::load(fileName, &document, &error))
+        {
+            showError(tr("Could not open project file") + "\n\n" + error);
+            return;
+        }
+        PaintWidget *widget = createPaintWidget(document.canvasSize(),
+                                                Qt::transparent);
+        widget->setDocument(document);
+        widget->setImagePath(fileName);
+        widget->clearUndoHistory();
+        addPaintWidget(widget);
+        if (ui->mdiArea->currentSubWindow())
+            ui->mdiArea->currentSubWindow()->setWindowModified(false);
+        SETTINGS->addRecentFile(fileName);
+        updateRecentFilesMenu();
+    }
     else if (HeifLoader::isHeif(fileName))
     {
         QByteArray exif;
@@ -1096,6 +1144,7 @@ void MainWindow::on_actionSave_As_triggered()
 
         // Setup file filters
         QStringList filters;
+        filters << tr("pfl (*.pfl)");
         filters << tr("png (*.png)");
         filters << tr("jpg (*.jpg *.jpeg)");
         filters << tr("bmp (*.bmp)");
@@ -1131,7 +1180,11 @@ void MainWindow::on_actionSave_As_triggered()
             defaultFilter = filters.at(saveFormatIndex);
         // HEIC is read-only, so suggest JPEG for iPhone photos.
         if (defaultFilter.isEmpty() && HeifLoader::hasHeifSuffix(widget->imagePath()))
-            defaultFilter = filters.at(1);
+            defaultFilter = filters.at(2);
+        // Multi-layer documents default to the project format so layers
+        // are not silently flattened away.
+        if (widget->layerCount() > 1)
+            defaultFilter = filters.at(0);
 
         // Get fileName from the dialog
         QString fileName = QFileDialog::getSaveFileName(this, tr("Save File"),
@@ -1159,6 +1212,16 @@ void MainWindow::on_actionSave_As_triggered()
                 fileName += "." + fileNameSuffix;
             }
         }
+        const bool exportFlatten = widget->layerCount() > 1
+                && !ProjectFile::isProjectFile(fileName);
+        if (exportFlatten
+                && QMessageBox::question(
+                    this, tr("Export"),
+                    tr("Layers will be flattened in the exported image. "
+                       "The document itself keeps its layers. Continue?"))
+                    != QMessageBox::Yes)
+            return;
+
         // Default image quality 100 percent
         int quality = -1;
 
@@ -1187,9 +1250,11 @@ void MainWindow::on_actionSave_As_triggered()
                     else {
                         SETTINGS->addRecentFile(fileName);
                         updateRecentFilesMenu();
-                        widget->setImagePath(fileName);
-                        ui->mdiArea->currentSubWindow()->setWindowTitle(fileName + " [*]");
-                        ui->mdiArea->currentSubWindow()->setWindowModified(false);
+                        if (!exportFlatten) {
+                            widget->setImagePath(fileName);
+                            ui->mdiArea->currentSubWindow()->setWindowTitle(fileName + " [*]");
+                            ui->mdiArea->currentSubWindow()->setWindowModified(false);
+                        }
                     }
                     return;
                 }
@@ -1201,9 +1266,11 @@ void MainWindow::on_actionSave_As_triggered()
             // Update recents
             SETTINGS->addRecentFile(fileName);
             updateRecentFilesMenu();
-            widget->setImagePath(fileName);
-            ui->mdiArea->currentSubWindow()->setWindowTitle(fileName + " [*]");
-            ui->mdiArea->currentSubWindow()->setWindowModified(false);
+            if (!exportFlatten) {
+                widget->setImagePath(fileName);
+                ui->mdiArea->currentSubWindow()->setWindowTitle(fileName + " [*]");
+                ui->mdiArea->currentSubWindow()->setWindowModified(false);
+            }
         }
         else
             showError(tr("Unable to save image."));
@@ -1216,8 +1283,12 @@ bool MainWindow::saveContent()
     if (!widget)
         return false;
 
-    // HEIC is read-only, so saving one goes through Save As.
-    if (widget->imagePath().isEmpty() || HeifLoader::hasHeifSuffix(widget->imagePath()))
+    // HEIC is read-only, and a multi-layer document whose file is not a
+    // project would lose its layers, so both go through Save As
+    // (which defaults multi-layer documents to .pfl).
+    if (widget->imagePath().isEmpty() || HeifLoader::hasHeifSuffix(widget->imagePath())
+            || (widget->layerCount() > 1
+                && !ProjectFile::isProjectFile(widget->imagePath())))
     {
         on_actionSave_As_triggered();
         return !ui->mdiArea->currentSubWindow()->isWindowModified();
@@ -1241,6 +1312,15 @@ bool MainWindow::saveImage(const QString &fileName, int quality)
     PaintWidget *widget = getCurrentPaintWidget();
     if (!widget)
         return false;
+
+    if (ProjectFile::isProjectFile(fileName)) {
+        QString error;
+        if (!ProjectFile::save(widget->document(), fileName, &error)) {
+            showError(error);
+            return false;
+        }
+        return true;
+    }
 
     // For JPEG and TIFF, go through GraphicsMagick so the stored EXIF profile
     // is written back into the file.  All other formats fall back to Qt.
@@ -1434,8 +1514,7 @@ void MainWindow::onPaste()
         const QMimeData *mimeData = clipboard->mimeData();
         if (mimeData->hasImage())
         {
-            on_toolButtonPointer_clicked();
-            MOUSE_POINTER->setOverlayImage(clipboard->image());
+            widget->pasteImageAsLayer(clipboard->image());
         }
         else if (mimeData->hasUrls())
         {
@@ -1456,8 +1535,7 @@ void MainWindow::onPaste()
                         image = QImage(fileName);
                     if (!image.isNull())
                     {
-                        on_toolButtonPointer_clicked();
-                        MOUSE_POINTER->setOverlayImage(image);
+                        widget->pasteImageAsLayer(image);
                     }
                 }
                 break;

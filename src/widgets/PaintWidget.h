@@ -77,6 +77,25 @@ public:
     // Commit the previewed opacity as one undo step (no-op if unchanged).
     void commitLayerOpacity();
     void renameLayer(int index, const QString &name);
+    QPainter::CompositionMode layerBlendMode(int index) const;
+    void setLayerBlendMode(int index, QPainter::CompositionMode mode);
+    // Merge active layer into the one below (its opacity/blend apply).
+    void mergeLayerDown();
+    // Collapse visible layers into one; hidden layers are discarded.
+    void flattenVisibleLayers();
+    bool hasHiddenLayers() const;
+    // Paste as a new centred layer above the active one (scaled to fit
+    // when larger than the canvas, so nothing is silently cropped).
+    void pasteImageAsLayer(const QImage &image);
+    // Free transform of the active layer's non-transparent content:
+    // drag handles / rotate / numeric dialog, bake on confirm only.
+    bool startFreeTransform();
+    bool isTransforming() const;
+    void confirmFreeTransform();
+    void cancelFreeTransform();
+    // Whole-document access for .pfl save/load.
+    Document document() const;
+    void setDocument(const Document &document);
     void onCursorChanged(QCursor cursor);
     void onSelectionChanged(QPolygon poly);
     void setImagePath(QString path);

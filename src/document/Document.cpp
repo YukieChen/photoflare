@@ -75,6 +75,12 @@ QImage Document::composite() const
 
 QImage Document::compositeRegion(const QRect &region) const
 {
+    return compositeRegion(region, -1, QImage());
+}
+
+QImage Document::compositeRegion(const QRect &region, int replaceIndex,
+                                 const QImage &replacement) const
+{
     const QRect clipped = region.intersected(QRect(QPoint(0, 0), canvasSize()));
     if (clipped.isEmpty())
         return QImage();
@@ -82,12 +88,15 @@ QImage Document::compositeRegion(const QRect &region) const
     QImage result(clipped.size(), QImage::Format_ARGB32_Premultiplied);
     result.fill(Qt::transparent);
     QPainter painter(&result);
-    for (const Layer &layer : layers) {
+    for (int i = 0; i < layers.size(); ++i) {
+        const Layer &layer = layers.at(i);
         if (!layer.visible || layer.opacity <= 0.0)
             continue;
         painter.setOpacity(layer.opacity);
         painter.setCompositionMode(layer.blendMode);
-        painter.drawImage(QPoint(0, 0), layer.image, clipped);
+        const QImage &pixels = (i == replaceIndex && !replacement.isNull())
+                ? replacement : layer.image;
+        painter.drawImage(QPoint(0, 0), pixels, clipped);
     }
     painter.end();
     return result;

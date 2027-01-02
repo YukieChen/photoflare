@@ -25,6 +25,7 @@ class QListWidget;
 class QSlider;
 class QSpinBox;
 class QPushButton;
+class QComboBox;
 
 // Layer panel dock content: stack list (top layer first), visibility,
 // thumbnails, rename, active-layer opacity and stack operations.
@@ -53,6 +54,9 @@ private:
     QPushButton *m_deleteButton;
     QPushButton *m_upButton;
     QPushButton *m_downButton;
+    QComboBox *m_blendCombo;
+    QPushButton *m_mergeButton;
+    QPushButton *m_flattenButton;
     bool m_refreshing = false;
 };
 
