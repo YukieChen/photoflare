@@ -245,7 +245,9 @@ void MainWindow::setupWorkspace()
 
     // Layer menu mirrors the panel for keyboard use. Ctrl+J is already
     // Image Properties, so Duplicate Layer takes Ctrl+Shift+J.
-    QMenu *layerMenu = menuBar()->addMenu(tr("Layer"));
+    // Layer sits next to Image (before Selection/Adjust), like other editors.
+    QMenu *layerMenu = new QMenu(tr("Layer"), this);
+    menuBar()->insertMenu(ui->menuSelection->menuAction(), layerMenu);
     QAction *newLayerAction = layerMenu->addAction(tr("New Layer"));
     newLayerAction->setShortcut(QStringLiteral("Ctrl+Shift+N"));
     connect(newLayerAction, &QAction::triggered, this, [this]() {

@@ -1528,6 +1528,74 @@
         <source>Error</source>
         <translation>錯誤</translation>
     </message>
+    <message>
+        <source>Layers</source>
+        <translation>圖層</translation>
+    </message>
+    <message>
+        <source>Layer</source>
+        <translation>圖層</translation>
+    </message>
+    <message>
+        <source>New Layer</source>
+        <translation>新增圖層</translation>
+    </message>
+    <message>
+        <source>Duplicate Layer</source>
+        <translation>複製圖層</translation>
+    </message>
+    <message>
+        <source>Delete Layer</source>
+        <translation>刪除圖層</translation>
+    </message>
+    <message>
+        <source>Move Layer Up</source>
+        <translation>圖層上移</translation>
+    </message>
+    <message>
+        <source>Move Layer Down</source>
+        <translation>圖層下移</translation>
+    </message>
+    <message>
+        <source>Free Transform</source>
+        <translation>自由變形</translation>
+    </message>
+    <message>
+        <source>Merge Down</source>
+        <translation>向下合併</translation>
+    </message>
+    <message>
+        <source>Flatten Visible Layers</source>
+        <translation>合併可見圖層</translation>
+    </message>
+    <message>
+        <source>Hidden layers will be discarded. Continue?</source>
+        <translation>隱藏的圖層將被捨棄，繼續嗎？</translation>
+    </message>
+    <message>
+        <source>Could not open project file</source>
+        <translation>無法開啟專案檔</translation>
+    </message>
+    <message>
+        <source>Export</source>
+        <translation>匯出</translation>
+    </message>
+    <message>
+        <source>Layers will be flattened in the exported image. The document itself keeps its layers. Continue?</source>
+        <translation>匯出的圖片會合併圖層，文件本身仍保留圖層。繼續嗎？</translation>
+    </message>
+    <message>
+        <source>Curves...</source>
+        <translation>曲線...</translation>
+    </message>
+    <message>
+        <source>White Balance...</source>
+        <translation>白平衡...</translation>
+    </message>
+    <message>
+        <source>Shadows/Highlights...</source>
+        <translation>陰影／亮部...</translation>
+    </message>
 </context>
 <context>
     <name>NewDialog</name>
@@ -3364,6 +3432,320 @@
         <location filename="../src/dialogs/textdialog.ui" line="281"/>
         <source>Enter some text to continue</source>
         <translation>輸入一些文字來繼續</translation>
+    </message>
+</context>
+<context>
+    <name>CurvesDialog</name>
+    <message>
+        <source>Curves</source>
+        <translation>曲線</translation>
+    </message>
+    <message>
+        <source>RGB</source>
+        <translation>RGB</translation>
+    </message>
+    <message>
+        <source>Red</source>
+        <translation>紅</translation>
+    </message>
+    <message>
+        <source>Green</source>
+        <translation>綠</translation>
+    </message>
+    <message>
+        <source>Blue</source>
+        <translation>藍</translation>
+    </message>
+    <message>
+        <source>Reset</source>
+        <translation>重設</translation>
+    </message>
+    <message>
+        <source>Reset the current channel&#x27;s curve</source>
+        <translation>重設目前色版的曲線</translation>
+    </message>
+    <message>
+        <source>Channel:</source>
+        <translation>色版：</translation>
+    </message>
+    <message>
+        <source>Click to add a point, drag to move it, right-click or double-click a point to delete it.</source>
+        <translation>點一下新增控制點，拖曳移動，右鍵或雙擊控制點刪除。</translation>
+    </message>
+</context>
+<context>
+    <name>LevelsDialog</name>
+    <message>
+        <source>Levels</source>
+        <translation>色階</translation>
+    </message>
+    <message>
+        <source>Channel:</source>
+        <translation>色版：</translation>
+    </message>
+    <message>
+        <source>RGB</source>
+        <translation>RGB</translation>
+    </message>
+    <message>
+        <source>Red</source>
+        <translation>紅</translation>
+    </message>
+    <message>
+        <source>Green</source>
+        <translation>綠</translation>
+    </message>
+    <message>
+        <source>Blue</source>
+        <translation>藍</translation>
+    </message>
+    <message>
+        <source>Show RGB channels</source>
+        <translation>顯示 RGB 色版</translation>
+    </message>
+    <message>
+        <source>Input black:</source>
+        <translation>輸入黑點：</translation>
+    </message>
+    <message>
+        <source>Midtone (gamma):</source>
+        <translation>中間調 (gamma)：</translation>
+    </message>
+    <message>
+        <source>Input white:</source>
+        <translation>輸入白點：</translation>
+    </message>
+    <message>
+        <source>Output black:</source>
+        <translation>輸出黑點：</translation>
+    </message>
+    <message>
+        <source>Output white:</source>
+        <translation>輸出白點：</translation>
+    </message>
+    <message>
+        <source>Auto</source>
+        <translation>自動</translation>
+    </message>
+    <message>
+        <source>Reset</source>
+        <translation>重設</translation>
+    </message>
+</context>
+<context>
+    <name>WhiteBalanceDialog</name>
+    <message>
+        <source>White Balance</source>
+        <translation>白平衡</translation>
+    </message>
+    <message>
+        <source>Auto</source>
+        <translation>自動</translation>
+    </message>
+    <message>
+        <source>Estimate the correction from the image average (gray world)</source>
+        <translation>依影像平均色估算校正（灰世界）</translation>
+    </message>
+    <message>
+        <source>Reset</source>
+        <translation>重設</translation>
+    </message>
+    <message>
+        <source>Clear the Auto correction and both sliders</source>
+        <translation>清除自動校正與兩個滑桿</translation>
+    </message>
+    <message>
+        <source>Temperature:</source>
+        <translation>色溫：</translation>
+    </message>
+    <message>
+        <source>Cool</source>
+        <translation>冷</translation>
+    </message>
+    <message>
+        <source>Warm</source>
+        <translation>暖</translation>
+    </message>
+    <message>
+        <source>Tint:</source>
+        <translation>色調：</translation>
+    </message>
+    <message>
+        <source>Green</source>
+        <translation>綠</translation>
+    </message>
+    <message>
+        <source>Magenta</source>
+        <translation>洋紅</translation>
+    </message>
+    <message>
+        <source>Auto: R %1, G %2, B %3</source>
+        <translation>自動：R %1、G %2、B %3</translation>
+    </message>
+</context>
+<context>
+    <name>ShadowsHighlightsDialog</name>
+    <message>
+        <source>Shadows/Highlights</source>
+        <translation>陰影／亮部</translation>
+    </message>
+    <message>
+        <source>Shadows:</source>
+        <translation>陰影：</translation>
+    </message>
+    <message>
+        <source>Highlights:</source>
+        <translation>亮部：</translation>
+    </message>
+    <message>
+        <source>Radius:</source>
+        <translation>半徑：</translation>
+    </message>
+    <message>
+        <source> px</source>
+        <translation> px</translation>
+    </message>
+    <message>
+        <source>Reset</source>
+        <translation>重設</translation>
+    </message>
+</context>
+<context>
+    <name>LayerPanel</name>
+    <message>
+        <source>Blend:</source>
+        <translation>混合：</translation>
+    </message>
+    <message>
+        <source>Opacity:</source>
+        <translation>不透明度：</translation>
+    </message>
+    <message>
+        <source>Drag layers to reorder</source>
+        <translation>拖曳圖層排序</translation>
+    </message>
+    <message>
+        <source>New</source>
+        <translation>新增</translation>
+    </message>
+    <message>
+        <source>Duplicate</source>
+        <translation>複製</translation>
+    </message>
+    <message>
+        <source>Delete</source>
+        <translation>刪除</translation>
+    </message>
+    <message>
+        <source>Move layer up</source>
+        <translation>圖層上移</translation>
+    </message>
+    <message>
+        <source>Move layer down</source>
+        <translation>圖層下移</translation>
+    </message>
+    <message>
+        <source>Merge Down</source>
+        <translation>向下合併</translation>
+    </message>
+    <message>
+        <source>Flatten</source>
+        <translation>合併全部</translation>
+    </message>
+    <message>
+        <source>Hidden layers will be discarded. Continue?</source>
+        <translation>隱藏的圖層將被捨棄，繼續嗎？</translation>
+    </message>
+    <message>
+        <source>Normal</source>
+        <translation>正常</translation>
+    </message>
+    <message>
+        <source>Multiply</source>
+        <translation>色彩增值</translation>
+    </message>
+    <message>
+        <source>Screen</source>
+        <translation>濾色</translation>
+    </message>
+    <message>
+        <source>Overlay</source>
+        <translation>覆蓋</translation>
+    </message>
+    <message>
+        <source>Darken</source>
+        <translation>變暗</translation>
+    </message>
+    <message>
+        <source>Lighten</source>
+        <translation>變亮</translation>
+    </message>
+    <message>
+        <source>Color Dodge</source>
+        <translation>顏色加亮</translation>
+    </message>
+    <message>
+        <source>Color Burn</source>
+        <translation>顏色加深</translation>
+    </message>
+    <message>
+        <source>Hard Light</source>
+        <translation>實光</translation>
+    </message>
+    <message>
+        <source>Soft Light</source>
+        <translation>柔光</translation>
+    </message>
+    <message>
+        <source>Difference</source>
+        <translation>差異化</translation>
+    </message>
+    <message>
+        <source>Exclusion</source>
+        <translation>排除</translation>
+    </message>
+</context>
+<context>
+    <name>PaintWidget</name>
+    <message>
+        <source>Layer %1</source>
+        <translation>圖層 %1</translation>
+    </message>
+    <message>
+        <source>%1 copy</source>
+        <translation>%1 複本</translation>
+    </message>
+    <message>
+        <source>Background</source>
+        <translation>背景</translation>
+    </message>
+    <message>
+        <source>Pasted Layer</source>
+        <translation>貼上的圖層</translation>
+    </message>
+    <message>
+        <source>Free Transform</source>
+        <translation>自由變形</translation>
+    </message>
+    <message>
+        <source>X:</source>
+        <translation>X：</translation>
+    </message>
+    <message>
+        <source>Y:</source>
+        <translation>Y：</translation>
+    </message>
+    <message>
+        <source>Width:</source>
+        <translation>寬：</translation>
+    </message>
+    <message>
+        <source>Height:</source>
+        <translation>高：</translation>
+    </message>
+    <message>
+        <source>Angle:</source>
+        <translation>角度：</translation>
     </message>
 </context>
 </TS>

@@ -47,18 +47,18 @@ LayerPanel::LayerPanel(QWidget *parent)
     blendRow->addWidget(new QLabel(tr("Blend:"), this));
     m_blendCombo = new QComboBox(this);
     const struct { const char *name; QPainter::CompositionMode mode; } modes[] = {
-        {"Normal", QPainter::CompositionMode_SourceOver},
-        {"Multiply", QPainter::CompositionMode_Multiply},
-        {"Screen", QPainter::CompositionMode_Screen},
-        {"Overlay", QPainter::CompositionMode_Overlay},
-        {"Darken", QPainter::CompositionMode_Darken},
-        {"Lighten", QPainter::CompositionMode_Lighten},
-        {"Color Dodge", QPainter::CompositionMode_ColorDodge},
-        {"Color Burn", QPainter::CompositionMode_ColorBurn},
-        {"Hard Light", QPainter::CompositionMode_HardLight},
-        {"Soft Light", QPainter::CompositionMode_SoftLight},
-        {"Difference", QPainter::CompositionMode_Difference},
-        {"Exclusion", QPainter::CompositionMode_Exclusion},
+        {QT_TR_NOOP("Normal"), QPainter::CompositionMode_SourceOver},
+        {QT_TR_NOOP("Multiply"), QPainter::CompositionMode_Multiply},
+        {QT_TR_NOOP("Screen"), QPainter::CompositionMode_Screen},
+        {QT_TR_NOOP("Overlay"), QPainter::CompositionMode_Overlay},
+        {QT_TR_NOOP("Darken"), QPainter::CompositionMode_Darken},
+        {QT_TR_NOOP("Lighten"), QPainter::CompositionMode_Lighten},
+        {QT_TR_NOOP("Color Dodge"), QPainter::CompositionMode_ColorDodge},
+        {QT_TR_NOOP("Color Burn"), QPainter::CompositionMode_ColorBurn},
+        {QT_TR_NOOP("Hard Light"), QPainter::CompositionMode_HardLight},
+        {QT_TR_NOOP("Soft Light"), QPainter::CompositionMode_SoftLight},
+        {QT_TR_NOOP("Difference"), QPainter::CompositionMode_Difference},
+        {QT_TR_NOOP("Exclusion"), QPainter::CompositionMode_Exclusion},
     };
     for (const auto &entry : modes)
         m_blendCombo->addItem(tr(entry.name), int(entry.mode));
