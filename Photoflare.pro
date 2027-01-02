@@ -121,6 +121,7 @@ SOURCES += src/main.cpp \
     src/dialogs/plugindialog.cpp \
     src/widgets/PaintWidget.cpp \
     src/document/Document.cpp \
+    src/widgets/LayerPanel.cpp \
     src/widgets/RulerWidget.cpp \
     src/Settings.cpp \
     src/managers/FilterManager.cpp \
@@ -188,6 +189,7 @@ HEADERS += src/mainwindow.h \
     src/dialogs/plugindialog.h \
     src/widgets/PaintWidget.h \
     src/document/Document.h \
+    src/widgets/LayerPanel.h \
     src/widgets/RulerWidget.h \
     src/Settings.h \
     src/Theme.h \

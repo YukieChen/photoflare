@@ -47,6 +47,7 @@ class StampSettingsWidget;
 class BlurSettingsWidget;
 class EraserSettingsWidget;
 class SmudgeSettingsWidget;
+class LayerPanel;
 
 class QComboBox;
 class PaintWidget;
@@ -326,6 +327,7 @@ private:
     BlurSettingsWidget *m_blurSettingsWidget;
     EraserSettingsWidget *m_eraserSettingsWidget;
     SmudgeSettingsWidget *m_smudgeSettingsWidget;
+    LayerPanel *m_layerPanel = nullptr;
     QComboBox *zoomCombo;
     QImage origImage;
     TransparentDialog *transparentDialog;

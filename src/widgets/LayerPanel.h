@@ -1,0 +1,59 @@
+/*
+    This file is part of Photoflare.
+
+    Photoflare is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Photoflare is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Photoflare.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+#ifndef LAYERPANEL_H
+#define LAYERPANEL_H
+
+#include <QWidget>
+
+class PaintWidget;
+class QListWidget;
+class QSlider;
+class QSpinBox;
+class QPushButton;
+
+// Layer panel dock content: stack list (top layer first), visibility,
+// thumbnails, rename, active-layer opacity and stack operations.
+// It only talks to the current PaintWidget's layer API.
+class LayerPanel : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit LayerPanel(QWidget *parent = nullptr);
+
+    // Point the panel at a canvas (nullptr when no image is open).
+    void setPaintWidget(PaintWidget *widget);
+    void refresh();
+
+private:
+    int rowToLayerIndex(int row) const;
+    int layerIndexToRow(int index) const;
+
+    PaintWidget *m_widget = nullptr;
+    QListWidget *m_list;
+    QSlider *m_opacitySlider;
+    QSpinBox *m_opacitySpin;
+    QPushButton *m_addButton;
+    QPushButton *m_duplicateButton;
+    QPushButton *m_deleteButton;
+    QPushButton *m_upButton;
+    QPushButton *m_downButton;
+    bool m_refreshing = false;
+};
+
+#endif // LAYERPANEL_H

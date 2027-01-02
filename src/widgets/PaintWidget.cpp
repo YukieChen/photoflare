@@ -146,8 +146,9 @@ static void resetExifOrientation(QByteArray &blob)
 class ImageCanvasItem : public QGraphicsItem
 {
 public:
-    // Pointers into PaintWidgetPrivate — never own these.
-    const QImage *m_image        = nullptr;
+    // Pointer into PaintWidgetPrivate — never own this. The item paints
+    // the document composite, not any single layer.
+    const Document *m_document   = nullptr;
     // Optional overlay (e.g. tool preview line).  Null size = no overlay.
     QImage        m_overlay;
     QPainter::CompositionMode m_overlayMode = QPainter::CompositionMode_SourceOver;
@@ -168,22 +169,23 @@ public:
 
     QRectF boundingRect() const override
     {
-        return m_image ? QRectF(m_image->rect()) : QRectF();
+        return m_document ? QRectF(QPoint(0, 0), m_document->canvasSize()) : QRectF();
     }
 
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *) override
     {
-        if (!m_image) return;
+        if (!m_document || m_document->layers.isEmpty()) return;
         if (beforePaintFn) beforePaintFn();
 
-        const QRect exposed = option->exposedRect.toAlignedRect().intersected(m_image->rect());
+        const QRect canvasRect(QPoint(0, 0), m_document->canvasSize());
+        const QRect exposed = option->exposedRect.toAlignedRect().intersected(canvasRect);
         if (exposed.isEmpty()) return;
 
-        const bool opaque = (m_image->format() == QImage::Format_RGB32);
+        const bool opaque = m_document->isSingleOpaqueLayer();
 
         if (opaque && !m_hasOverlay && (!m_selectionVisible || !m_selection || m_selection->isEmpty())) {
-            // Fastest path: fully opaque, no overlay, no selection.
-            painter->drawImage(exposed, *m_image, exposed);
+            // Fastest path: single opaque layer, no overlay, no selection.
+            painter->drawImage(exposed, m_document->layers.first().image, exposed);
             return;
         }
 
@@ -193,15 +195,15 @@ public:
 
         if (opaque) {
             // Base layer: image (no checkers needed).
-            p.drawImage(QPoint(0, 0), *m_image, exposed);
+            p.drawImage(QPoint(0, 0), m_document->layers.first().image, exposed);
         } else {
-            // Base layer: checkers then image.
+            // Base layer: checkers then the layer composite.
             QBrush brush;
             brush.setTextureImage(QImage(":/pixmaps/assets/pixmaps/checkers.png"));
             p.setCompositionMode(QPainter::CompositionMode_Source);
             p.fillRect(tile.rect(), brush);
             p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-            p.drawImage(QPoint(0, 0), *m_image, exposed);
+            p.drawImage(QPoint(0, 0), m_document->compositeRegion(exposed));
         }
 
         if (m_hasOverlay && !m_overlay.isNull()) {
@@ -267,7 +269,7 @@ public:
         q->setSceneRect(img.rect());
 
         canvas = new ImageCanvasItem();
-        canvas->m_image = &document.activeImage();
+        canvas->m_document = &document;
         canvas->m_selection = &this->selection;
         canvas->m_selectionVisible = this->isSelectionVisible;
         canvas->drawSelectionFn = [this](QPainter &painter){ drawSelection(painter); };
@@ -464,7 +466,16 @@ public:
         {
             q->setSceneRect(image.rect());
         }
-        document.activeImage() = image;
+        if (sizeChanged && document.layerCount() > 1) {
+            // A size-changing replacement (crop, rotate, frame, canvas
+            // resize...) was computed from one layer's pixels; there is
+            // no per-layer mapping for it yet, so the document flattens
+            // to that result. Undo restores the full layer stack.
+            // Image > Resize scales every layer instead (resizeDocument).
+            document = Document(image);
+        } else {
+            document.activeImage() = image;
+        }
         this->updateImageCanvas();
         // Adjust the grid if the image size changed and the grid is currently enabled
         if(sizeChanged && showGridEnabled)
@@ -555,7 +566,7 @@ public:
             // detached, which happens when a QPainter begins on it. Pure signal
             // emissions without an open QPainter leave the key unchanged.
             const bool pixelsActuallyChanged = q->historyList.isEmpty() ||
-                (document.activeImage().cacheKey() != q->historyList.at(q->historyIndex).cacheKey());
+                !PaintWidget::statesEqual(q->currentState(), q->historyList.at(q->historyIndex));
             if(imageChanged && pixelsActuallyChanged)
             {
                 q->onContentChanged();
@@ -612,7 +623,7 @@ public:
     QByteArray exifBlob;    // raw EXIF profile bytes preserved for save
     QString exifString;     // parsed EXIF key=value pairs for display
     QLabel *imageLabel;
-    // Stage 0: always exactly one layer; tools paint on its image.
+    // Layer stack; tools paint on the active layer's image.
     Document document{QImage()};
     Tool *currentTool;
     QMetaObject::Connection lastConnection;
@@ -762,7 +773,7 @@ void PaintWidget::init()
 {
     historyIndex = 0;
     historyList.clear();
-    historyList.append(d->document.activeImage());
+    historyList.append(currentState());
     viewport()->setMouseTracking(true);
 
     // Create ruler widgets and corner square
@@ -866,6 +877,7 @@ void PaintWidget::setImage(const QImage &image)
     onContentChanged(); // also bumps the image generation
     if (selectionCleared)
         emit selectionChanged(false);
+    emit layersChanged();
     this->contentChanged();
 }
 
@@ -879,6 +891,7 @@ void PaintWidget::setImageOriginal(const QImage &image)
     updateRulers();
     if (selectionCleared)
         emit selectionChanged(false);
+    emit layersChanged();
 }
 
 quint64 PaintWidget::imageGeneration() const
@@ -950,6 +963,201 @@ QPainterPath PaintWidget::selectionClipPath(const QPolygon &selection)
 QImage PaintWidget::image() const
 {
     return d->document.activeImage();
+}
+
+QImage PaintWidget::compositeImage() const
+{
+    return d->document.composite();
+}
+
+void PaintWidget::resizeDocument(const QSize &newSize)
+{
+    if (newSize.isEmpty() || newSize == d->document.canvasSize())
+        return;
+    for (Layer &layer : d->document.layers) {
+        layer.image = layer.image.scaled(newSize, Qt::IgnoreAspectRatio,
+                                         Qt::SmoothTransformation);
+    }
+    setSceneRect(QRect(QPoint(0, 0), newSize));
+    if (!d->selection.isEmpty()) {
+        d->selection.clear();
+        emit selectionChanged(false);
+    }
+    if (d->showGridEnabled) {
+        const int width = d->gridWidth;
+        d->showGrid(width);
+        d->showGrid(width);
+    }
+    if (d->currentTool)
+        d->currentTool->setPaintDevice(&d->document.activeImage());
+    d->updateImageCanvas();
+    updateRulers();
+    pushHistory();
+    emit layersChanged();
+    this->contentChanged();
+}
+
+// ---------------------------------------------------------------------------
+// Layers. Every mutating operation is one undo step and refuses to run
+// while the canvas is disabled (an async filter/fill owns the pixels).
+// ---------------------------------------------------------------------------
+
+void PaintWidget::commitLayerChange()
+{
+    d->preStrokeSnapshot = QImage();
+    if (d->currentTool)
+        d->currentTool->setPaintDevice(&d->document.activeImage());
+    d->updateImageCanvas();
+    pushHistory();
+    emit layersChanged();
+    this->contentChanged();
+}
+
+int PaintWidget::layerCount() const
+{
+    return d->document.layerCount();
+}
+
+int PaintWidget::activeLayerIndex() const
+{
+    return d->document.activeIndex();
+}
+
+QString PaintWidget::layerName(int index) const
+{
+    return (index >= 0 && index < layerCount())
+            ? d->document.layers.at(index).name : QString();
+}
+
+bool PaintWidget::layerVisible(int index) const
+{
+    return (index >= 0 && index < layerCount())
+            && d->document.layers.at(index).visible;
+}
+
+qreal PaintWidget::layerOpacity(int index) const
+{
+    return (index >= 0 && index < layerCount())
+            ? d->document.layers.at(index).opacity : 1.0;
+}
+
+QImage PaintWidget::layerThumbnail(int index, const QSize &size) const
+{
+    if (index < 0 || index >= layerCount() || size.isEmpty())
+        return QImage();
+    return d->document.layers.at(index).image.scaled(
+                size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+}
+
+void PaintWidget::setActiveLayer(int index)
+{
+    if (!isEnabled() || index < 0 || index >= layerCount()
+            || index == activeLayerIndex())
+        return;
+    d->document.setActiveIndex(index);
+    d->preStrokeSnapshot = QImage();
+    if (d->currentTool)
+        d->currentTool->setPaintDevice(&d->document.activeImage());
+    // Switching layers is not an undo step by itself, but the history
+    // entry must track it so undo returns to the layer you were on.
+    if (!historyList.isEmpty() && historyIndex >= 0
+            && historyIndex < historyList.size())
+        historyList[historyIndex].activeIndex = index;
+    ++m_imageGeneration;
+    emit layersChanged();
+}
+
+void PaintWidget::addLayer()
+{
+    if (!isEnabled())
+        return;
+    Layer layer;
+    layer.name = tr("Layer %1").arg(layerCount() + 1);
+    layer.image = QImage(d->document.canvasSize(),
+                         QImage::Format_ARGB32_Premultiplied);
+    layer.image.fill(Qt::transparent);
+    const int insertAt = activeLayerIndex() + 1;
+    d->document.layers.insert(insertAt, layer);
+    d->document.setActiveIndex(insertAt);
+    commitLayerChange();
+}
+
+void PaintWidget::duplicateLayer()
+{
+    if (!isEnabled())
+        return;
+    Layer copy = d->document.activeLayer();
+    copy.name = tr("%1 copy").arg(copy.name);
+    const int insertAt = activeLayerIndex() + 1;
+    d->document.layers.insert(insertAt, copy);
+    d->document.setActiveIndex(insertAt);
+    commitLayerChange();
+}
+
+void PaintWidget::deleteLayer()
+{
+    if (!isEnabled() || layerCount() <= 1)
+        return;
+    const int index = activeLayerIndex();
+    d->document.layers.removeAt(index);
+    d->document.setActiveIndex(qMin(index, layerCount() - 1));
+    commitLayerChange();
+}
+
+void PaintWidget::moveLayerUp()
+{
+    const int index = activeLayerIndex();
+    if (!isEnabled() || index >= layerCount() - 1)
+        return;
+    d->document.layers.swapItemsAt(index, index + 1);
+    d->document.setActiveIndex(index + 1);
+    commitLayerChange();
+}
+
+void PaintWidget::moveLayerDown()
+{
+    const int index = activeLayerIndex();
+    if (!isEnabled() || index <= 0)
+        return;
+    d->document.layers.swapItemsAt(index, index - 1);
+    d->document.setActiveIndex(index - 1);
+    commitLayerChange();
+}
+
+void PaintWidget::setLayerVisible(int index, bool visible)
+{
+    if (!isEnabled() || index < 0 || index >= layerCount()
+            || d->document.layers.at(index).visible == visible)
+        return;
+    d->document.layers[index].visible = visible;
+    commitLayerChange();
+}
+
+void PaintWidget::previewLayerOpacity(int index, qreal opacity)
+{
+    if (index < 0 || index >= layerCount())
+        return;
+    d->document.layers[index].opacity = qBound(0.0, opacity, 1.0);
+    d->updateImageCanvas();
+}
+
+void PaintWidget::commitLayerOpacity()
+{
+    if (!historyList.isEmpty() && historyIndex >= 0
+            && historyIndex < historyList.size()
+            && statesEqual(currentState(), historyList.at(historyIndex)))
+        return;
+    commitLayerChange();
+}
+
+void PaintWidget::renameLayer(int index, const QString &name)
+{
+    if (!isEnabled() || index < 0 || index >= layerCount()
+            || name.trimmed().isEmpty()
+            || d->document.layers.at(index).name == name)
+        return;
+    d->document.layers[index].name = name;
+    commitLayerChange();
 }
 
 void PaintWidget::onCursorChanged(QCursor cursor)
@@ -1244,35 +1452,96 @@ void PaintWidget::wheelEvent(QWheelEvent *event)
     updateRulers();
 }
 
-void PaintWidget::onContentChanged()
+PaintWidget::DocState PaintWidget::currentState() const
 {
-    // Same backing store as the current history entry means nothing
-    // actually changed (e.g. setImage() with the image already shown);
-    // don't add a duplicate undo step. This is the same cacheKey()
-    // criterion mouseReleaseEvent() already uses. Redo entries are left
-    // intact, matching that existing no-change path.
-    if (!historyList.isEmpty() && historyIndex >= 0 && historyIndex < historyList.size()
-            && d->document.activeImage().cacheKey() == historyList.at(historyIndex).cacheKey())
-        return;
+    DocState state;
+    state.layers = d->document.layers;
+    state.activeIndex = d->document.activeIndex();
+    return state;
+}
 
-    ++m_imageGeneration;
-    for(int i=historyList.size() - 1; i > historyIndex; i--)
-    {
-        historyList.removeAt(i);
+bool PaintWidget::statesEqual(const DocState &a, const DocState &b)
+{
+    if (a.activeIndex != b.activeIndex || a.layers.size() != b.layers.size())
+        return false;
+    for (int i = 0; i < a.layers.size(); ++i) {
+        const Layer &la = a.layers.at(i);
+        const Layer &lb = b.layers.at(i);
+        // cacheKey() is O(1) and changes exactly when the pixel backing
+        // store is detached, which is the same criterion strokes use.
+        if (la.image.cacheKey() != lb.image.cacheKey()
+                || la.visible != lb.visible
+                || la.opacity != lb.opacity
+                || la.blendMode != lb.blendMode
+                || la.name != lb.name)
+            return false;
     }
+    return true;
+}
 
-    historyList.append(d->document.activeImage());
+void PaintWidget::pushHistory()
+{
+    ++m_imageGeneration;
+    for (int i = historyList.size() - 1; i > historyIndex; i--)
+        historyList.removeAt(i);
+
+    historyList.append(currentState());
     historyIndex++;
 
     const int historyLimit = qMax(1, SETTINGS->getHistoryLimit().toInt());
     // while, not if: lowering the limit in Preferences can leave the
     // history far over the new limit, and one removal per edit would
     // take as many edits to converge.
-    while(historyIndex > historyLimit)
+    while (historyIndex > historyLimit)
     {
         historyList.removeFirst();
         historyIndex--;
     }
+}
+
+void PaintWidget::restoreState(const DocState &state)
+{
+    d->resetPendingUpdates();
+    const QSize oldSize = d->document.canvasSize();
+    d->document.layers = state.layers;
+    d->document.setActiveIndex(state.activeIndex);
+    d->preStrokeSnapshot = QImage();
+    const bool sizeChanged = (oldSize != d->document.canvasSize());
+    bool selectionCleared = false;
+    if (sizeChanged) {
+        setSceneRect(QRect(QPoint(0, 0), d->document.canvasSize()));
+        if (!d->selection.isEmpty()) {
+            d->selection.clear();
+            selectionCleared = true;
+        }
+        if (d->showGridEnabled) {
+            const int width = d->gridWidth;
+            d->showGrid(width); // toggles off
+            d->showGrid(width); // back on at the new size
+        }
+    }
+    if (d->currentTool)
+        d->currentTool->setPaintDevice(&d->document.activeImage());
+    d->updateImageCanvas();
+    ++m_imageGeneration;
+    updateRulers();
+    if (selectionCleared)
+        emit selectionChanged(false);
+    emit layersChanged();
+    this->contentChanged();
+}
+
+void PaintWidget::onContentChanged()
+{
+    // Same document state as the current history entry means nothing
+    // actually changed (e.g. setImage() with the image already shown);
+    // don't add a duplicate undo step. Redo entries are left intact,
+    // matching the existing no-change path.
+    if (!historyList.isEmpty() && historyIndex >= 0 && historyIndex < historyList.size()
+            && statesEqual(currentState(), historyList.at(historyIndex)))
+        return;
+
+    pushHistory();
 }
 
 void PaintWidget::revert()
@@ -1280,39 +1549,24 @@ void PaintWidget::revert()
     if (historyList.isEmpty())
         return;
     historyIndex = 0;
-    const bool selectionCleared = d->setImage(historyList.at(historyIndex));
-    ++m_imageGeneration;
-    updateRulers();
-    if (selectionCleared)
-        emit selectionChanged(false);
-    this->contentChanged();
+    restoreState(historyList.at(historyIndex));
 }
 
 void PaintWidget::undo()
 {
-    if(isUndoEnabled())
+    if (isUndoEnabled())
     {
         historyIndex--;
-        const bool selectionCleared = d->setImage(historyList.at(historyIndex));
-        ++m_imageGeneration;
-        updateRulers();
-        if (selectionCleared)
-            emit selectionChanged(false);
-        this->contentChanged();
+        restoreState(historyList.at(historyIndex));
     }
 }
 
 void PaintWidget::redo()
 {
-    if(isRedoEnabled())
+    if (isRedoEnabled())
     {
         historyIndex++;
-        const bool selectionCleared = d->setImage(historyList.at(historyIndex));
-        ++m_imageGeneration;
-        updateRulers();
-        if (selectionCleared)
-            emit selectionChanged(false);
-        this->contentChanged();
+        restoreState(historyList.at(historyIndex));
     }
 }
 
@@ -1335,7 +1589,7 @@ void PaintWidget::clearUndoHistory()
 {
     historyIndex = 0;
     historyList.clear();
-    historyList.append(d->document.activeImage());
+    historyList.append(currentState());
 }
 
 void PaintWidget::setSelectionVisible(bool visible)

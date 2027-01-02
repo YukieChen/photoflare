@@ -56,6 +56,13 @@ const QImage &Document::activeImage() const
     return activeLayer().image;
 }
 
+bool Document::isSingleOpaqueLayer() const
+{
+    return layers.size() == 1 && layers.first().visible
+            && layers.first().opacity >= 1.0
+            && layers.first().image.format() == QImage::Format_RGB32;
+}
+
 QImage Document::composite() const
 {
     if (layers.isEmpty())
@@ -63,8 +70,16 @@ QImage Document::composite() const
     if (layers.size() == 1 && layers.first().visible
             && layers.first().opacity >= 1.0)
         return layers.first().image;
+    return compositeRegion(QRect(QPoint(0, 0), canvasSize()));
+}
 
-    QImage result(canvasSize(), QImage::Format_ARGB32_Premultiplied);
+QImage Document::compositeRegion(const QRect &region) const
+{
+    const QRect clipped = region.intersected(QRect(QPoint(0, 0), canvasSize()));
+    if (clipped.isEmpty())
+        return QImage();
+
+    QImage result(clipped.size(), QImage::Format_ARGB32_Premultiplied);
     result.fill(Qt::transparent);
     QPainter painter(&result);
     for (const Layer &layer : layers) {
@@ -72,7 +87,7 @@ QImage Document::composite() const
             continue;
         painter.setOpacity(layer.opacity);
         painter.setCompositionMode(layer.blendMode);
-        painter.drawImage(0, 0, layer.image);
+        painter.drawImage(QPoint(0, 0), layer.image, clipped);
     }
     painter.end();
     return result;

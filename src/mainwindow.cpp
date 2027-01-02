@@ -20,6 +20,9 @@
 //#include <QDebug>
 
 #include <QClipboard>
+#include <QDockWidget>
+#include <QMenu>
+#include <QAction>
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QFrame>
@@ -86,6 +89,7 @@
 
 #include "qpainterpath.h"
 #include "widgets/PaintWidget.h"
+#include "widgets/LayerPanel.h"
 #include "dialogs/NewDialog.h"
 #include "dialogs/aboutdialog.h"
 #include "dialogs/textdialog.h"
@@ -230,6 +234,45 @@ void MainWindow::setupWorkspace()
         addDockWidget(Qt::LeftDockWidgetArea, ui->dockWidget_palette);
         addDockWidget(Qt::LeftDockWidgetArea, ui->dockWidgetSettings);
     }
+
+    // Layer panel on the right; it follows the current canvas.
+    m_layerPanel = new LayerPanel(this);
+    auto *layerDock = new QDockWidget(tr("Layers"), this);
+    layerDock->setObjectName(QStringLiteral("dockWidget_layers"));
+    layerDock->setWidget(m_layerPanel);
+    addDockWidget(Qt::RightDockWidgetArea, layerDock);
+
+    // Layer menu mirrors the panel for keyboard use. Ctrl+J is already
+    // Image Properties, so Duplicate Layer takes Ctrl+Shift+J.
+    QMenu *layerMenu = menuBar()->addMenu(tr("Layer"));
+    QAction *newLayerAction = layerMenu->addAction(tr("New Layer"));
+    newLayerAction->setShortcut(QStringLiteral("Ctrl+Shift+N"));
+    connect(newLayerAction, &QAction::triggered, this, [this]() {
+        if (PaintWidget *w = getCurrentPaintWidget())
+            w->addLayer();
+    });
+    QAction *duplicateLayerAction = layerMenu->addAction(tr("Duplicate Layer"));
+    duplicateLayerAction->setShortcut(QStringLiteral("Ctrl+Shift+J"));
+    connect(duplicateLayerAction, &QAction::triggered, this, [this]() {
+        if (PaintWidget *w = getCurrentPaintWidget())
+            w->duplicateLayer();
+    });
+    QAction *deleteLayerAction = layerMenu->addAction(tr("Delete Layer"));
+    connect(deleteLayerAction, &QAction::triggered, this, [this]() {
+        if (PaintWidget *w = getCurrentPaintWidget())
+            w->deleteLayer();
+    });
+    layerMenu->addSeparator();
+    QAction *raiseLayerAction = layerMenu->addAction(tr("Move Layer Up"));
+    connect(raiseLayerAction, &QAction::triggered, this, [this]() {
+        if (PaintWidget *w = getCurrentPaintWidget())
+            w->moveLayerUp();
+    });
+    QAction *lowerLayerAction = layerMenu->addAction(tr("Move Layer Down"));
+    connect(lowerLayerAction, &QAction::triggered, this, [this]() {
+        if (PaintWidget *w = getCurrentPaintWidget())
+            w->moveLayerDown();
+    });
 
     // Center colorBox in tool palette.
     ui->verticalLayout->setAlignment(ui->colorBoxWidget, Qt::AlignCenter);
@@ -1139,7 +1182,7 @@ void MainWindow::on_actionSave_As_triggered()
             for (IExporterPlugin* e : m_pluginManager->exporterPlugins()) {
                 if (e->supportedExtensions().contains(ext)) {
                     QString err;
-                    if (!e->exportImage(widget->image(), fileName, {}, err))
+                    if (!e->exportImage(widget->compositeImage(), fileName, {}, err))
                         showError(err);
                     else {
                         SETTINGS->addRecentFile(fileName);
@@ -1216,7 +1259,7 @@ bool MainWindow::saveImage(const QString &fileName, int quality)
             QByteArray pngBuf;
             QBuffer buffer(&pngBuf);
             buffer.open(QIODevice::WriteOnly);
-            QImage stripped = widget->image();
+            QImage stripped = widget->compositeImage();
             stripped.setColorSpace(QColorSpace());
             if (!stripped.save(&buffer, "PNG"))
                 return false;
@@ -1239,7 +1282,7 @@ bool MainWindow::saveImage(const QString &fileName, int quality)
         }
     }
 
-    return widget->image().save(fileName, nullptr, quality);
+    return widget->compositeImage().save(fileName, nullptr, quality);
 }
 
 void MainWindow::on_actionClose_triggered()
@@ -1271,7 +1314,7 @@ void MainWindow::on_actionPrint_triggered()
             PaintWidget *widget = getCurrentPaintWidget();
             if (widget)
             {
-                QImage image = widget->image();
+                QImage image = widget->compositeImage();
                 QRect pageRect = printer.pageRect(QPrinter::DevicePixel).toRect();
                 QSize scaled = image.size().scaled(pageRect.size(), Qt::KeepAspectRatio);
                 QRect destRect(pageRect.topLeft(), scaled);
@@ -1356,12 +1399,12 @@ void MainWindow::onCopy()
         QClipboard *clipboard = QApplication::clipboard();
         const QPolygon sel = widget->selection();
         if (sel.isEmpty()) {
-            clipboard->setImage(widget->image());
+            clipboard->setImage(widget->compositeImage());
         } else {
             const QRect boundRect = widget->image().rect().intersected(sel.boundingRect());
             if (boundRect.isEmpty())
                 return;
-            QImage src = widget->image().copy(boundRect);
+            QImage src = widget->compositeImage().copy(boundRect);
             // Mask by shape, not point count: a triangle/diamond lasso has
             // four or fewer points but is not a rectangle.
             if (!PaintWidget::isRectSelection(sel)) {
@@ -1541,7 +1584,7 @@ void MainWindow::on_actionDuplicate_triggered()
         {
             // As paste-as-new above: the duplicate is the starting
             // image, not an edit of a blank placeholder.
-            widget->setImageOriginal(oldwidget->image());
+            widget->setImageOriginal(oldwidget->compositeImage());
             widget->clearUndoHistory();
             ui->actionUndo->setEnabled(widget->isUndoEnabled());
             ui->actionRedo->setEnabled(widget->isRedoEnabled());
@@ -1662,8 +1705,7 @@ void MainWindow::on_actionImage_Size_triggered()
         const QSize newSize = dialog.newImageSize();
         if (newSize.isEmpty())
             return;
-        widget->setImage(widget->image().scaled(newSize, Qt::IgnoreAspectRatio,
-                                                Qt::SmoothTransformation));
+        widget->resizeDocument(newSize);
         // Selection coordinates referred to the old dimensions.
         clearSelection(widget);
         updateStatusArea(widget->image().width(), widget->image().height());
@@ -3099,7 +3141,7 @@ void MainWindow::onPickPrimaryColor(const QPoint& pos)
     PaintWidget *widget = getCurrentPaintWidget();
     if(widget)
     {
-        const QImage& image = widget->image();
+        const QImage image = widget->compositeImage();
         // Make sure we are inside the image area
         if(pos.x() >= 0 && pos.x() < image.width() && pos.y() >= 0 && pos.y() < image.height())
         {
@@ -3121,7 +3163,7 @@ void MainWindow::onPickSecondaryColor(const QPoint& pos)
     PaintWidget *widget = getCurrentPaintWidget();
     if(widget)
     {
-        const QImage& image = widget->image();
+        const QImage image = widget->compositeImage();
         // Make sure we are inside the image area
         if(pos.x() >= 0 && pos.x() < image.width() && pos.y() >= 0 && pos.y() < image.height())
         {
@@ -3549,6 +3591,8 @@ void MainWindow::onSubWindowActivated(QMdiSubWindow *window)
     refreshTools();
 
     PaintWidget *widget = getCurrentPaintWidget();
+    if (m_layerPanel)
+        m_layerPanel->setPaintWidget(widget);
     if (widget)
     {
         QString scale = QString::number(static_cast<int>(widget->getScale()*100)).append("%");
@@ -3875,6 +3919,8 @@ void MainWindow::addPaintWidget(PaintWidget *widget)
     // also means the initial fit updates the zoom combo.
     addChildWindow(widget);
     widget->autoScale();
+    if (m_layerPanel)
+        m_layerPanel->setPaintWidget(widget);
 }
 
 PaintWidget* MainWindow::getCurrentPaintWidget()

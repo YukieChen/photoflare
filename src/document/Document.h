@@ -24,8 +24,7 @@
 #include <QVector>
 
 // One layer of a Document. Every layer is canvas-sized; there are no
-// per-layer offsets. Stage 0 of the layer work: a Document always holds
-// exactly one layer and behaves like the single image it replaced.
+// per-layer offsets.
 struct Layer
 {
     QString name;
@@ -60,6 +59,12 @@ public:
     // is that layer; otherwise layers composite bottom-up honouring
     // opacity and blend mode.
     QImage composite() const;
+    // Composite of just `region` (clipped to the canvas), for canvas
+    // repaints that only expose part of the image.
+    QImage compositeRegion(const QRect &region) const;
+    // True when the composite is exactly the single layer's pixels, so
+    // callers can skip compositing (and the checkerboard) entirely.
+    bool isSingleOpaqueLayer() const;
 
     QVector<Layer> layers; // index 0 = bottom layer
 

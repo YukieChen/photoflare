@@ -21,6 +21,7 @@
 #include <QGraphicsView>
 
 #include "RulerWidget.h"
+#include "../document/Document.h"
 
 class PaintWidgetPrivate;
 class QPainterPath;
@@ -50,7 +51,32 @@ public:
     void setPaintTool(Tool *tool);
     void setImageOriginal(const QImage &image);
     void setImage(const QImage &image);
+    // The active layer's pixels: what tools and filters operate on.
     QImage image() const;
+    // Flattened visible layers: what save/copy/colour-picking see.
+    QImage compositeImage() const;
+    // Scale every layer to the new canvas size (one undo step).
+    void resizeDocument(const QSize &newSize);
+
+    // Layer stack access for the layer panel. Index 0 = bottom layer.
+    int layerCount() const;
+    int activeLayerIndex() const;
+    QString layerName(int index) const;
+    bool layerVisible(int index) const;
+    qreal layerOpacity(int index) const;
+    QImage layerThumbnail(int index, const QSize &size) const;
+    void setActiveLayer(int index);
+    void addLayer();
+    void duplicateLayer();
+    void deleteLayer();
+    void moveLayerUp();
+    void moveLayerDown();
+    void setLayerVisible(int index, bool visible);
+    // Live preview while dragging the opacity slider: no undo step.
+    void previewLayerOpacity(int index, qreal opacity);
+    // Commit the previewed opacity as one undo step (no-op if unchanged).
+    void commitLayerOpacity();
+    void renameLayer(int index, const QString &name);
     void onCursorChanged(QCursor cursor);
     void onSelectionChanged(QPolygon poly);
     void setImagePath(QString path);
@@ -98,6 +124,9 @@ signals:
 
     void zoomChanged(float scale);
     void selectionChanged(bool visible);
+    // Layer stack, active layer, visibility, opacity or names changed
+    // (including via undo/redo); the layer panel refreshes from this.
+    void layersChanged();
 
 protected:
     void wheelEvent(QWheelEvent *event);
@@ -113,7 +142,13 @@ protected:
 private:
     PaintWidgetPrivate *d;
     quint64 m_imageGeneration = 0;
-    QList<QImage> historyList;
+    // Undo history as whole-document snapshots. QImage is copy-on-write,
+    // so a snapshot only costs the layers that step actually changed.
+    struct DocState {
+        QVector<Layer> layers;
+        int activeIndex = 0;
+    };
+    QList<DocState> historyList;
     int historyIndex;
     QProgressIndicator *progressIndicator;
     RulerWidget *m_hRuler  = nullptr;
@@ -121,6 +156,14 @@ private:
     QWidget     *m_rulerCorner = nullptr;
 
     void updateRulers();
+    DocState currentState() const;
+    static bool statesEqual(const DocState &a, const DocState &b);
+    // Append current document state as an undo step, trimming redo.
+    void pushHistory();
+    void restoreState(const DocState &state);
+    // Common tail of layer operations: history, generation, repaint,
+    // panel refresh and the modified flag.
+    void commitLayerChange();
 
 private slots:
     void onContentChanged();
