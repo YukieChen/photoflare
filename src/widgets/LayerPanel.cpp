@@ -56,6 +56,11 @@ const char *const kBlendModeNames[] = {
 LayerPanel::LayerPanel(QWidget *parent)
     : QWidget(parent)
 {
+    // Compact: the right column is the 160px tool-options column, so
+    // the panel must fit it instead of stretching the whole column.
+    setMinimumWidth(152);
+    setStyleSheet(QStringLiteral(
+        "QPushButton { padding: 2px 4px; }"));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
@@ -65,6 +70,9 @@ LayerPanel::LayerPanel(QWidget *parent)
     m_blendLabel = new QLabel(tr("Blend:"), this);
     blendRow->addWidget(m_blendLabel);
     m_blendCombo = new QComboBox(this);
+    m_blendCombo->setSizeAdjustPolicy(
+                QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_blendCombo->setMinimumContentsLength(8);
     const struct { const char *name; QPainter::CompositionMode mode; } modes[] = {
         {QT_TR_NOOP("Normal"), QPainter::CompositionMode_SourceOver},
         {QT_TR_NOOP("Multiply"), QPainter::CompositionMode_Multiply},
@@ -81,7 +89,7 @@ LayerPanel::LayerPanel(QWidget *parent)
     };
     for (const auto &entry : modes)
         m_blendCombo->addItem(tr(entry.name), int(entry.mode));
-    blendRow->addWidget(m_blendCombo);
+    blendRow->addWidget(m_blendCombo, 1);
     layout->addLayout(blendRow);
     connect(m_blendCombo, &QComboBox::currentIndexChanged, this,
             [this](int index) {
@@ -101,11 +109,12 @@ LayerPanel::LayerPanel(QWidget *parent)
     m_opacitySlider = new QSlider(Qt::Horizontal, this);
     m_opacitySlider->setRange(0, 100);
     m_opacitySlider->setValue(100);
-    opacityRow->addWidget(m_opacitySlider);
+    opacityRow->addWidget(m_opacitySlider, 1);
     m_opacitySpin = new QSpinBox(this);
     m_opacitySpin->setRange(0, 100);
     m_opacitySpin->setSuffix(QStringLiteral("%"));
     m_opacitySpin->setValue(100);
+    m_opacitySpin->setFixedWidth(52);
     opacityRow->addWidget(m_opacitySpin);
     layout->addLayout(opacityRow);
 
@@ -132,12 +141,14 @@ LayerPanel::LayerPanel(QWidget *parent)
     m_downButton = new QPushButton(QStringLiteral("▼"), this);
     m_upButton->setToolTip(tr("Move layer up"));
     m_downButton->setToolTip(tr("Move layer down"));
-    buttonRow->addWidget(m_addButton);
-    buttonRow->addWidget(m_duplicateButton);
-    buttonRow->addWidget(m_deleteButton);
-    buttonRow->addWidget(m_upButton);
-    buttonRow->addWidget(m_downButton);
+    buttonRow->addWidget(m_addButton, 1);
+    buttonRow->addWidget(m_duplicateButton, 1);
     layout->addLayout(buttonRow);
+    auto *buttonRow2 = new QHBoxLayout();
+    buttonRow2->addWidget(m_deleteButton, 1);
+    buttonRow2->addWidget(m_upButton);
+    buttonRow2->addWidget(m_downButton);
+    layout->addLayout(buttonRow2);
 
     auto *mergeRow = new QHBoxLayout();
     m_mergeButton = new QPushButton(tr("Merge Down"), this);
@@ -167,13 +178,13 @@ LayerPanel::LayerPanel(QWidget *parent)
     m_lockButton->setToolTip(
                 tr("Locked layers cannot be painted, filtered, "
                    "transformed, merged or deleted"));
-    lockRow->addWidget(m_lockButton);
+    lockRow->addWidget(m_lockButton, 1);
     m_sampleAllCheck = new QCheckBox(tr("Sample all layers"), this);
     m_sampleAllCheck->setToolTip(
                 tr("Magic wand and paint bucket judge colour on the "
                    "flattened image instead of the active layer"));
-    lockRow->addWidget(m_sampleAllCheck);
     layout->addLayout(lockRow);
+    layout->addWidget(m_sampleAllCheck);
     connect(m_lockButton, &QPushButton::toggled, this, [this](bool on) {
         if (m_refreshing || !m_widget)
             return;

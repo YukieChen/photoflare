@@ -251,7 +251,13 @@ void MainWindow::setupWorkspace()
     QDockWidget *layerDock = m_layerDock;
     layerDock->setObjectName(QStringLiteral("dockWidget_layers"));
     layerDock->setWidget(m_layerPanel);
+    // Same column as the 160px tool-options dock: start aligned with
+    // it and stay resizable within bounds instead of stretching the
+    // whole right column wide and empty.
+    layerDock->setMinimumWidth(160);
+    layerDock->setMaximumWidth(300);
     addDockWidget(Qt::RightDockWidgetArea, layerDock);
+    resizeDocks({layerDock}, {180}, Qt::Horizontal);
 
     // View > Layers reopens the panel after its close button is clicked.
     // toggleViewAction() is checkable and stays in sync with dock visibility.
@@ -3874,6 +3880,10 @@ void MainWindow::setWindowSize()
         // Sync menu checkmarks with actual visibility after restore.
         ui->actionFilterbar->setChecked(ui->toolBar->isVisible());
         ui->actionToolpalette->setChecked(ui->dockWidget_palette->isVisible());
+        // Saved state from before the compact panel can restore the
+        // layers dock far wider than the tool column; pull it back.
+        if (m_layerDock && m_layerDock->width() > 220)
+            resizeDocks({m_layerDock}, {180}, Qt::Horizontal);
     }
 
     // Restore primary and secondary colours.
