@@ -3119,6 +3119,90 @@ QPolygon effectiveMask(PaintWidget *widget, const QRect &rect, const QPolygon &m
         return sel;
     return maskPoly;
 }
+
+// Smooth closed path through a selection polygon for stroking.
+// Selection vertices are integer pixel points (ellipse points are
+// rounded to int, wand/lasso boundaries stair-step), so stroking the
+// raw polygon -- even antialiased, even Chaikin-smoothed -- keeps a
+// +-0.5px wobble with a facet every few pixels, which reads as a
+// very jagged circle on a 2-3px line. Resampling the boundary at
+// ~1px arc length and Gaussian-smoothing along it removes the
+// rounding/staircase frequency while keeping the shape; sigma scales
+// with the selection so small selections keep their corners.
+QPainterPath smoothedSelectionStrokePath(const QPolygon &mask)
+{
+    QPolygonF pts;
+    pts.reserve(mask.size());
+    for (const QPoint &pt : mask) {
+        const QPointF f(pt);
+        if (pts.isEmpty() || pts.last() != f)
+            pts << f;
+    }
+    if (pts.size() > 1 && pts.first() == pts.last())
+        pts.removeLast();
+    QPainterPath path;
+    if (pts.size() < 3) {
+        path.addPolygon(pts);
+        path.closeSubpath();
+        return path;
+    }
+
+    const int n = pts.size();
+    QVector<double> segLen(n);
+    double perimeter = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const QPointF d = pts.at((i + 1) % n) - pts.at(i);
+        segLen[i] = qSqrt(d.x() * d.x() + d.y() * d.y());
+        perimeter += segLen[i];
+    }
+    if (perimeter <= 0.0) {
+        path.addPolygon(pts);
+        path.closeSubpath();
+        return path;
+    }
+
+    // Uniform ~1px arc-length resample (cap the count for huge
+    // selections; spacing then grows but smoothing still applies).
+    const int count = qBound(16, int(perimeter), 20000);
+    QPolygonF ring;
+    ring.reserve(count);
+    int seg = 0;
+    double segStart = 0.0;
+    for (int k = 0; k < count; ++k) {
+        const double target = perimeter * k / count;
+        while (segStart + segLen[seg] < target) {
+            segStart += segLen[seg];
+            seg = (seg + 1) % n;
+        }
+        const double t = segLen[seg] > 0.0
+                ? (target - segStart) / segLen[seg] : 0.0;
+        ring << pts.at(seg) + (pts.at((seg + 1) % n) - pts.at(seg)) * t;
+    }
+
+    const QRect bounds = mask.boundingRect();
+    const double spacing = perimeter / count; // px per sample
+    const double sigmaPx = qBound(1.0, qMin(bounds.width(), bounds.height()) / 35.0, 4.0);
+    const double sigma = sigmaPx / spacing;   // in samples
+    const int radius = qMax(1, int(sigma * 3.0));
+    QVector<double> weights(2 * radius + 1);
+    double weightSum = 0.0;
+    for (int i = -radius; i <= radius; ++i) {
+        weights[i + radius] = qExp(-double(i * i) / (2.0 * sigma * sigma));
+        weightSum += weights[i + radius];
+    }
+    QPolygonF smoothed;
+    smoothed.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        QPointF acc(0.0, 0.0);
+        for (int j = -radius; j <= radius; ++j)
+            acc += ring.at((i + j + count) % count) * weights[j + radius];
+        smoothed << acc / weightSum;
+    }
+
+    path.addPolygon(smoothed);
+    path.closeSubpath();
+    return path;
+}
 } // namespace
 
 void MainWindow::on_actionCrop_triggered()
@@ -3239,45 +3323,58 @@ void MainWindow::onStrokeRect(const QRect& rect, const QColor& fillColor, const 
             return;
         }
         QPainterPath path;
-        if (!mask.isEmpty() && !PaintWidget::isRectSelection(mask)) {
-            // Stroke the boundary itself; no clip expansion here.
-            // Ellipse/lasso/wand polygons are integer pixel points, so
-            // stroking them raw stair-steps. Two Chaikin corner-cutting
-            // passes turn the staircase into a smooth curve through the
-            // same region (each pass stays inside the original polygon's
-            // convex corners, shifting the line by well under a pixel
-            // on dense point sets).
-            QPolygonF pts;
-            pts.reserve(mask.size());
-            for (const QPoint &pt : mask)
-                pts << QPointF(pt);
-            if (pts.size() > 1 && pts.first() == pts.last())
-                pts.removeLast();
-            for (int pass = 0; pass < 2 && pts.size() >= 4; ++pass) {
-                QPolygonF smoothed;
-                smoothed.reserve(pts.size() * 2);
-                for (int i = 0; i < pts.size(); ++i) {
-                    const QPointF a = pts.at(i);
-                    const QPointF b = pts.at((i + 1) % pts.size());
-                    smoothed << a * 0.75 + b * 0.25
-                             << a * 0.25 + b * 0.75;
-                }
-                pts = smoothed;
-            }
-            path.addPolygon(pts);
-            path.closeSubpath();
+        const bool smoothStroke = !mask.isEmpty()
+                && !PaintWidget::isRectSelection(mask);
+        if (smoothStroke) {
+            // Stroke the smoothed boundary itself; no clip expansion.
+            path = smoothedSelectionStrokePath(mask);
         } else {
             // Stroke the pixel-edge rect so the right/bottom border is not
             // drawn through the centre of the last column/row.
             const QRect bounds = rect.normalized();
             path.addRect(QRectF(bounds));
         }
-        // Antialiased with round joins/caps: the old default (no AA,
-        // miter joins) is what made stroked selection borders jagged.
-        painter.setRenderHint(QPainter::Antialiasing, true);
         QPen strokePen(fillColor, strokeWidth, Qt::SolidLine,
                        Qt::RoundCap, Qt::RoundJoin);
-        painter.strokePath(path, strokePen);
+        if (smoothStroke) {
+            // Render the stroke supersampled over its bounding box
+            // only, then scale back down: Qt's raster antialiasing on
+            // a thin diagonal/curved pen still leaves visible steps,
+            // 4x coverage does not. The box keeps this cheap on large
+            // canvases; the factor drops for very large selections.
+            const int margin = strokeWidth + 2;
+            const QRect region = path.boundingRect().toAlignedRect()
+                    .adjusted(-margin, -margin, margin, margin)
+                    .intersected(tmpImage.rect());
+            if (!region.isEmpty()) {
+                int factor = 4;
+                while (factor > 1
+                       && double(region.width()) * region.height()
+                              * factor * factor > 64.0e6)
+                    --factor;
+                QImage overlay(region.size() * factor,
+                               QImage::Format_ARGB32_Premultiplied);
+                overlay.fill(Qt::transparent);
+                QPainter overlayPainter(&overlay);
+                overlayPainter.setRenderHint(QPainter::Antialiasing, true);
+                overlayPainter.scale(factor, factor);
+                overlayPainter.translate(-region.topLeft());
+                QPen scaledPen = strokePen;
+                scaledPen.setWidthF(strokeWidth); // painter scale applies
+                overlayPainter.strokePath(path, scaledPen);
+                overlayPainter.end();
+                const QImage downscaled = factor > 1
+                        ? overlay.scaled(region.size(),
+                                         Qt::IgnoreAspectRatio,
+                                         Qt::SmoothTransformation)
+                        : overlay;
+                painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                painter.drawImage(region.topLeft(), downscaled);
+            }
+        } else {
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.strokePath(path, strokePen);
+        }
         painter.end();
         widget->setImage(tmpImage);
     }
@@ -3782,8 +3879,16 @@ void MainWindow::onSubWindowActivated(QMdiSubWindow *window)
     // triggers clearToolpalette() which hides the focused settings widget, causing
     // Qt to propagate focus back into the MDI area and auto-activate the first
     // subwindow instead of keeping the user's selection.
-    if (!window)
+    if (!window) {
+        // Focus moving to a dock also reports null while images are
+        // still open (keep the panel then), but when the last image
+        // was closed the panel must drop its canvas: it held a raw
+        // pointer to the deleted PaintWidget and opening a new blank
+        // image crashed disconnecting from it.
+        if (!ui->mdiArea->currentSubWindow() && m_layerPanel)
+            m_layerPanel->setPaintWidget(nullptr);
         return;
+    }
     // Set the previously selected tool as active
     refreshTools();
 
@@ -3981,6 +4086,9 @@ bool MainWindow::handleCloseChildWindow(QMdiSubWindow *subWindow)
         ui->actionRedo->setEnabled(widget->isRedoEnabled());
     }
     subWindow->close();
+
+    if (ui->mdiArea->subWindowList().isEmpty() && m_layerPanel)
+        m_layerPanel->setPaintWidget(nullptr);
 
     clearStatusArea();
 

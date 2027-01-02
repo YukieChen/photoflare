@@ -19,6 +19,7 @@
 #define LAYERPANEL_H
 
 #include <QWidget>
+#include <QPointer>
 
 class PaintWidget;
 class QListWidget;
@@ -54,7 +55,10 @@ private:
     int rowToLayerIndex(int row) const;
     int layerIndexToRow(int index) const;
 
-    PaintWidget *m_widget = nullptr;
+    // QPointer: closing the last image deletes its PaintWidget while
+    // the panel still points at it; a raw pointer then dangles and
+    // the next New image crashed in setPaintWidget()->disconnect().
+    QPointer<PaintWidget> m_widget;
     QLabel *m_blendLabel;
     QLabel *m_opacityLabel;
     QListWidget *m_list;

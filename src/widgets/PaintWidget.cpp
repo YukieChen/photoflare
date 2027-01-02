@@ -1292,8 +1292,15 @@ void PaintWidget::init()
 
 PaintWidget::~PaintWidget()
 {
-    if (d->currentTool)
+    if (d->currentTool) {
+        // Tools are singletons; their paint device points into this
+        // widget's document. Clear it before the document dies so a
+        // later tool action (e.g. after closing the last image and
+        // opening a new blank one) cannot paint into freed memory.
+        if (d->currentTool->paintDevice() == &d->document.activeImage())
+            d->currentTool->setPaintDevice(nullptr);
         d->disconnectLastTool();
+    }
     delete d;
 }
 
