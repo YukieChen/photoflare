@@ -44,6 +44,7 @@
 #include "PaintWidget.h"
 #include "./Tool.h"
 #include "RulerWidget.h"
+#include "../document/Document.h"
 
 // Scene coordinates are continuous; the pixel under a point is its floor,
 // not its truncation toward zero (which maps -0.5 to pixel 0 instead of -1).
@@ -262,11 +263,11 @@ public:
             if (!actuallyTransparent)
                 img = img.convertToFormat(QImage::Format_RGB32);
         }
-        this->image = img;
+        document = Document(img);
         q->setSceneRect(img.rect());
 
         canvas = new ImageCanvasItem();
-        canvas->m_image = &this->image;
+        canvas->m_image = &document.activeImage();
         canvas->m_selection = &this->selection;
         canvas->m_selectionVisible = this->isSelectionVisible;
         canvas->drawSelectionFn = [this](QPainter &painter){ drawSelection(painter); };
@@ -411,7 +412,7 @@ public:
             updateTimer->start();
     }
 
-    // Only call once all tool QPainter scopes on d->image have unwound.
+    // Only call once all tool QPainter scopes on d->document.activeImage() have unwound.
     void applySelectionMask()
     {
         if (pendingSelectionMask) {
@@ -421,8 +422,8 @@ public:
                 QPainter p(&result);
                 p.setCompositionMode(QPainter::CompositionMode_Source);
                 p.setClipPath(PaintWidget::selectionClipPath(selection));
-                p.drawImage(0, 0, image);
-                image = result;
+                p.drawImage(0, 0, document.activeImage());
+                document.activeImage() = result;
             }
         }
     }
@@ -455,7 +456,7 @@ public:
     bool setImage(const QImage &image)
     {
         resetPendingUpdates();
-        bool sizeChanged = (this->image.size() != image.size());
+        bool sizeChanged = (document.activeImage().size() != image.size());
         const bool selectionCleared = sizeChanged && !selection.isEmpty();
         if (selectionCleared)
             selection.clear();
@@ -463,7 +464,7 @@ public:
         {
             q->setSceneRect(image.rect());
         }
-        this->image = image;
+        document.activeImage() = image;
         this->updateImageCanvas();
         // Adjust the grid if the image size changed and the grid is currently enabled
         if(sizeChanged && showGridEnabled)
@@ -510,12 +511,12 @@ public:
         if (currentTool)
         {
             // Set current image to the tool when we start painting.
-            currentTool->setPaintDevice(&image);
+            currentTool->setPaintDevice(&document.activeImage());
             imageChanged = false;
             // Snapshot the image before the stroke so we can mask tool painting
             // to the active selection on every subsequent paint event.
             if (!selection.isEmpty())
-                preStrokeSnapshot = image;
+                preStrokeSnapshot = document.activeImage();
             else
                 preStrokeSnapshot = QImage();
             currentTool->onMousePress(scenePosToPixel(event->scenePos()), event->button());
@@ -546,15 +547,15 @@ public:
             applySelectionMask();
             // Masking detaches the image even if it reverted every change (e.g.
             // painting entirely outside the selection).
-            if (!preStrokeSnapshot.isNull() && image == preStrokeSnapshot)
-                image = preStrokeSnapshot;
+            if (!preStrokeSnapshot.isNull() && document.activeImage() == preStrokeSnapshot)
+                document.activeImage() = preStrokeSnapshot;
             // Guard against tools that emit painted() without actually modifying
             // pixels (e.g. PointerTool selection/resize/move operations).
             // QImage::cacheKey() is O(1): it changes only when the image data is
             // detached, which happens when a QPainter begins on it. Pure signal
             // emissions without an open QPainter leave the key unchanged.
             const bool pixelsActuallyChanged = q->historyList.isEmpty() ||
-                (image.cacheKey() != q->historyList.at(q->historyIndex).cacheKey());
+                (document.activeImage().cacheKey() != q->historyList.at(q->historyIndex).cacheKey());
             if(imageChanged && pixelsActuallyChanged)
             {
                 q->onContentChanged();
@@ -592,15 +593,15 @@ public:
             // Costmetic pen ensures the line width stays consistent regardless of zoom level and device pixel ratio
             QPen pen(Qt::gray);
             pen.setCosmetic(true);
-            for (int x=0; x<=image.width(); x+=width)
+            for (int x=0; x<=document.activeImage().width(); x+=width)
             {
-                xline = q->scene()->addLine(x,0,x,image.height(), pen);
+                xline = q->scene()->addLine(x,0,x,document.activeImage().height(), pen);
                 lines.append(xline);
             }
 
-            for (int y=0; y<=image.height(); y+=width)
+            for (int y=0; y<=document.activeImage().height(); y+=width)
             {
-                yline = q->scene()->addLine(0,y,image.width(),y, pen);
+                yline = q->scene()->addLine(0,y,document.activeImage().width(),y, pen);
                 lines.append(yline);
             }
             showGridEnabled = true;
@@ -611,7 +612,8 @@ public:
     QByteArray exifBlob;    // raw EXIF profile bytes preserved for save
     QString exifString;     // parsed EXIF key=value pairs for display
     QLabel *imageLabel;
-    QImage image;
+    // Stage 0: always exactly one layer; tools paint on its image.
+    Document document{QImage()};
     Tool *currentTool;
     QMetaObject::Connection lastConnection;
     QMetaObject::Connection lastOverlayConnection;
@@ -760,7 +762,7 @@ void PaintWidget::init()
 {
     historyIndex = 0;
     historyList.clear();
-    historyList.append(d->image);
+    historyList.append(d->document.activeImage());
     viewport()->setMouseTracking(true);
 
     // Create ruler widgets and corner square
@@ -775,8 +777,8 @@ void PaintWidget::init()
     connect(m_vRuler, &RulerWidget::unitChanged, m_hRuler, &RulerWidget::setUnit);
 
     // Update DPI from image metadata (dotsPerMeterX/Y → DPI)
-    float dpiX = d->image.dotsPerMeterX() * 0.0254f;
-    float dpiY = d->image.dotsPerMeterY() * 0.0254f;
+    float dpiX = d->document.activeImage().dotsPerMeterX() * 0.0254f;
+    float dpiY = d->document.activeImage().dotsPerMeterY() * 0.0254f;
     if (dpiX > 0.0f) m_hRuler->setDpi(dpiX);
     if (dpiY > 0.0f) m_vRuler->setDpi(dpiY);
 
@@ -826,11 +828,11 @@ void PaintWidget::setPaintTool(Tool *tool)
         disconnect(d->currentTool, &Tool::selectionChanged, nullptr, nullptr);
 
         d->lastConnection = connect(d->currentTool, &Tool::painted, [this] (QPaintDevice *paintDevice, QRect dirtyRect) {
-            if (&d->image == paintDevice)
+            if (&d->document.activeImage() == paintDevice)
             {
                 // Mark that selection masking is needed.  The actual image
                 // modification happens in flushPendingUpdate() (timer callback)
-                // so that no tool QPainter is still open on d->image when we
+                // so that no tool QPainter is still open on d->document.activeImage() when we
                 // do the assignment — modifying an image under an active
                 // QPainter is undefined behaviour and causes crashes.
                 if (!d->selection.isEmpty() && !d->preStrokeSnapshot.isNull())
@@ -840,7 +842,7 @@ void PaintWidget::setPaintTool(Tool *tool)
             }
         });
         d->lastOverlayConnection = connect(d->currentTool, &Tool::overlaid, [this] (QPaintDevice *paintDevice, const QImage &overlayImage, QPainter::CompositionMode mode, QRect dirtyRect) {
-            if (&d->image == paintDevice)
+            if (&d->document.activeImage() == paintDevice)
             {
                 d->scheduleOverlayUpdate(overlayImage, mode, dirtyRect);
             }
@@ -850,7 +852,7 @@ void PaintWidget::setPaintTool(Tool *tool)
         d->selectionConnection = connect(d->currentTool, &Tool::selectionChanged, this, &PaintWidget::onSelectionChanged);
 
         d->currentTool->setScale(d->scale);
-        d->currentTool->setPaintDevice(&d->image);
+        d->currentTool->setPaintDevice(&d->document.activeImage());
         d->updateImageCanvas();
     }
 }
@@ -947,7 +949,7 @@ QPainterPath PaintWidget::selectionClipPath(const QPolygon &selection)
 
 QImage PaintWidget::image() const
 {
-    return d->image;
+    return d->document.activeImage();
 }
 
 void PaintWidget::onCursorChanged(QCursor cursor)
@@ -1177,11 +1179,11 @@ void PaintWidget::showProgressIndicator(bool visible)
     if(visible)
     {
         progressIndicator = new QProgressIndicator;
-        progressIndicator->setSize(QSize(d->image.width()/4,d->image.height()/4));
+        progressIndicator->setSize(QSize(d->document.activeImage().width()/4,d->document.activeImage().height()/4));
         progressIndicator->setVisible(true);
         progressIndicator->startAnimation();
         QGraphicsProxyWidget *progressIndicatorProxy = scene()->addWidget(progressIndicator);
-        progressIndicatorProxy->setPos(3*d->image.width()/8, 3*d->image.height()/8);
+        progressIndicatorProxy->setPos(3*d->document.activeImage().width()/8, 3*d->document.activeImage().height()/8);
     }
     else
     {
@@ -1250,7 +1252,7 @@ void PaintWidget::onContentChanged()
     // criterion mouseReleaseEvent() already uses. Redo entries are left
     // intact, matching that existing no-change path.
     if (!historyList.isEmpty() && historyIndex >= 0 && historyIndex < historyList.size()
-            && d->image.cacheKey() == historyList.at(historyIndex).cacheKey())
+            && d->document.activeImage().cacheKey() == historyList.at(historyIndex).cacheKey())
         return;
 
     ++m_imageGeneration;
@@ -1259,7 +1261,7 @@ void PaintWidget::onContentChanged()
         historyList.removeAt(i);
     }
 
-    historyList.append(d->image);
+    historyList.append(d->document.activeImage());
     historyIndex++;
 
     const int historyLimit = qMax(1, SETTINGS->getHistoryLimit().toInt());
@@ -1333,7 +1335,7 @@ void PaintWidget::clearUndoHistory()
 {
     historyIndex = 0;
     historyList.clear();
-    historyList.append(d->image);
+    historyList.append(d->document.activeImage());
 }
 
 void PaintWidget::setSelectionVisible(bool visible)
@@ -1368,7 +1370,7 @@ void PaintWidget::clearStrokeSnapshot()
 
 void PaintWidget::selectAll()
 {
-    d->selection = d->image.rect();
+    d->selection = d->document.activeImage().rect();
     d->updateImageCanvas();
     emit selectionChanged(true);
 }

@@ -17,7 +17,8 @@ INCLUDEPATH += ./src/widgets \
                ./src/tools \
                ./src/progress \
                ./src/managers \
-               ./src/workers
+               ./src/workers \
+               ./src/document
 
 # Project settings for Windows. Adjust the paths as needed on your system.
 win32 {
@@ -119,6 +120,7 @@ SOURCES += src/main.cpp \
     src/dialogs/compressiondialog.cpp \
     src/dialogs/plugindialog.cpp \
     src/widgets/PaintWidget.cpp \
+    src/document/Document.cpp \
     src/widgets/RulerWidget.cpp \
     src/Settings.cpp \
     src/managers/FilterManager.cpp \
@@ -185,6 +187,7 @@ HEADERS += src/mainwindow.h \
     src/dialogs/compressiondialog.h \
     src/dialogs/plugindialog.h \
     src/widgets/PaintWidget.h \
+    src/document/Document.h \
     src/widgets/RulerWidget.h \
     src/Settings.h \
     src/Theme.h \

@@ -1,0 +1,70 @@
+/*
+    This file is part of Photoflare.
+
+    Photoflare is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Photoflare is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Photoflare.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+#ifndef DOCUMENT_H
+#define DOCUMENT_H
+
+#include <QImage>
+#include <QPainter>
+#include <QString>
+#include <QVector>
+
+// One layer of a Document. Every layer is canvas-sized; there are no
+// per-layer offsets. Stage 0 of the layer work: a Document always holds
+// exactly one layer and behaves like the single image it replaced.
+struct Layer
+{
+    QString name;
+    QImage image;
+    bool visible = true;
+    qreal opacity = 1.0;
+    QPainter::CompositionMode blendMode = QPainter::CompositionMode_SourceOver;
+    bool locked = false;
+};
+
+// The document model behind a PaintWidget canvas: an ordered stack of
+// layers (index 0 = bottom) plus which one tools paint on.
+class Document
+{
+public:
+    Document() = default;
+    explicit Document(const QImage &image);
+
+    QSize canvasSize() const;
+    int layerCount() const { return layers.size(); }
+    int activeIndex() const { return m_activeIndex; }
+    void setActiveIndex(int index);
+
+    Layer &activeLayer();
+    const Layer &activeLayer() const;
+    // The image tools paint on. Callers holding a pointer to it must
+    // re-fetch after the layer stack changes (vector reallocation).
+    QImage &activeImage();
+    const QImage &activeImage() const;
+
+    // Flattened view of the visible layers. With one opaque layer this
+    // is that layer; otherwise layers composite bottom-up honouring
+    // opacity and blend mode.
+    QImage composite() const;
+
+    QVector<Layer> layers; // index 0 = bottom layer
+
+private:
+    int m_activeIndex = 0;
+};
+
+#endif // DOCUMENT_H
